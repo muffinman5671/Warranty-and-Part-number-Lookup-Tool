@@ -399,6 +399,10 @@ $script:MachineTypePattern = '^\d[A-Z0-9]{3}$|^\d[A-Z0-9]{9}$'
 $script:TypeMemoryPath = if ($env:LENOVO_WARRANTY_TYPE_MEMORY) { $env:LENOVO_WARRANTY_TYPE_MEMORY }
                          else { Join-Path $env:LOCALAPPDATA 'LenovoWarrantyLookup\machine-types.csv' }
 
+# Material number -> machine type, so picking the lot's material number
+# fills in the type. One line per material; add new ones there.
+$script:MaterialTypePath = Join-Path $PSScriptRoot 'material-types.csv'
+
 # The export has no MACHINE / COMPONENT category, so battery and pen
 # coverage is recognised by its wording instead.
 $script:ComponentPattern = '(?i)batter|\bpens?\b|stylus'
@@ -560,6 +564,55 @@ function Test-LenovoMachineType {
 
 
 function Get-LenovoTypeMemoryPath { return $script:TypeMemoryPath }
+
+
+function Get-LenovoMaterialType {
+    <#
+    .SYNOPSIS
+        The material number -> machine type list, in file order.
+    .DESCRIPTION
+        Read from material-types.csv (MaterialNumber, MachineType) beside the
+        module. Rows whose type is not shaped like a machine type are skipped
+        with a warning. A missing file gives an empty list.
+    #>
+    [CmdletBinding()]
+    param([string] $Path = $script:MaterialTypePath)
+
+    $map = [ordered]@{}
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $map }
+    foreach ($r in @(Import-Csv -LiteralPath $Path)) {
+        $m = if ($r.PSObject.Properties['MaterialNumber']) { ([string]$r.MaterialNumber).Trim().ToUpperInvariant() } else { '' }
+        $t = if ($r.PSObject.Properties['MachineType'])    { ([string]$r.MachineType).Trim().ToUpperInvariant() }    else { '' }
+        if (-not $m) { continue }
+        if ($t -notmatch $script:MachineTypePattern) {
+            Write-Warning "material-types.csv: '$t' for $m is not a machine type; skipped."
+            continue
+        }
+        $map[$m] = $t
+    }
+    return $map
+}
+
+
+function Resolve-LenovoMaterialType {
+    <#
+    .SYNOPSIS
+        The machine type for a material number, or '' when it is not known.
+    .DESCRIPTION
+        Looks the material number up in the list (case and spaces ignored).
+        A machine type or model typed instead is passed straight through, so
+        a material not on the list yet can still be covered.
+    #>
+    param(
+        [string] $Material,
+        [System.Collections.IDictionary] $Map = (Get-LenovoMaterialType)
+    )
+    $m = ([string]$Material).Trim().ToUpperInvariant()
+    if (-not $m) { return '' }
+    if ($Map -and $Map.Contains($m)) { return [string]$Map[$m] }
+    if ($m -match $script:MachineTypePattern) { return $m }
+    return ''
+}
 
 
 function Get-LenovoTypeMemory {
@@ -2060,6 +2113,7 @@ Export-ModuleMember -Function Get-LenovoWarranty, ConvertTo-SerialList,
                               New-LenovoBatchFile, Read-LenovoBatchResult, Get-LenovoBatchPageUrl,
                               ConvertTo-LenovoBatchEntry, Complete-LenovoBatchEntry, Test-LenovoMachineType,
                               Get-LenovoTypeMemory, Save-LenovoTypeMemory, Get-LenovoTypeMemoryPath,
+                              Get-LenovoMaterialType, Resolve-LenovoMaterialType,
                               Get-LenovoProduct, Get-LenovoPartsList, Find-LenovoPart,
                               Get-LenovoPartCommodity, Resolve-LenovoPartCommodity, Select-LenovoPart,
                               ConvertTo-LenovoPartRows, ConvertFrom-LenovoXlsx,
