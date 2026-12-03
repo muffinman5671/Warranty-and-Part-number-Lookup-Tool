@@ -8,18 +8,38 @@ A second section, **PARTS**, takes one serial number and returns the Lenovo
 **part numbers** for that exact machine, narrowed to whichever of Lenovo's
 own commodities (LCD ASSEMBLIES, SYSTEM BOARDS, ...) you pick.
 
-Built as a replacement for Lenovo's own
-[batch warranty lookup](https://pcsupport.lenovo.com/us/en/warrantylookup/batchquery),
-which requires building an upload file, returns results in its own order, and
-mixes battery and other component coverage in with the device warranty.
+Since late 2026 Lenovo's bot protection refuses scripted warranty lookups
+after the first serial, so the tool now works **with** Lenovo's own
+[batch warranty lookup](https://pcsupport.lenovo.com/us/en/warrantylookup/batchquery):
+it builds the upload file for you, then reads Lenovo's export back in your
+original order, device warranty only, ready for Excel.
 
 ## Quick start
 
 Double-click **`Lenovo Warranty Lookup.cmd`**.
 
-1. Paste your serials into the left box, one per line.
-2. Click **Look up warranties** (or press `Ctrl+Enter`).
-3. Click **Copy dates** and paste into your spreadsheet.
+1. Paste your serials into the left box, **each with its machine type** on
+   the same line. Lenovo's batch page refuses a serial without one. Any of
+   these work:
+   - two columns copied out of Excel, serial and type in either order
+     (`PF0ABCDE    20VL`)
+   - the full model instead of the type (`PF0ABCDE  20VLS1JC00`)
+   - a scanned label code, model then serial run together
+     (`20VLS1JC00PF0ABCDE`, with or without a leading `1S`)
+2. Click **MAKE FILE** (or press `Ctrl+Enter`). The upload file is saved to
+   your Downloads folder, Explorer opens on it, and Lenovo's batch page opens
+   in your browser. Over 1000 serials are split into several files.
+3. On Lenovo's page, upload the file, click **Submit**, then **Export results
+   to Excel**. Repeat for each file.
+4. Back in the tool, click **LOAD RESULTS** and pick the `Query Result -....xlsx`
+   file(s). You can pick the `BatchUpload error list-....xlsx` export too, for
+   Lenovo's reason on each miss.
+5. Click **COPY DATES** and paste into your spreadsheet.
+
+Serials with no machine type are flagged **NEEDS MACHINE TYPE** and left out
+of the upload; serials Lenovo could not match come back **NOT FOUND - CHECK
+TYPE**. Both leave a blank line in the copied dates, so the column never
+shifts.
 
 For a part number, click **PARTS** in the masthead:
 
@@ -30,16 +50,20 @@ For a part number, click **PARTS** in the masthead:
 
 ## What it returns
 
-Only the **device** warranty. Lenovo's API tags each warranty entry with a
-category:
+Only the **device** warranty. Lenovo lists battery and pen coverage beside
+it, and the tool leaves those out:
 
-| Category | Example | Reported? |
+| Entry | Example | Reported? |
 |---|---|---|
-| `MACHINE` | `3Y On-site, 9X5`, `3Y Depot 9X5 2BD` | **Yes** |
-| `COMPONENT` | `1YR Battery`, `3Y Sealed Battery` | No |
+| Device | `3Y On-site, 9X5`, `3Y Depot, 9X5 2BD Warranty` | **Yes** |
+| Component | `1YR Battery (Carry-in/Depot Warranty)`, `3Y Extended Battery` | No |
+
+Lenovo's batch export carries no category column, so components are spotted
+by the entry's **name** (battery, pen, stylus). Not by its description: the
+main warranty's own description says "Batteries have a one year warranty".
 
 Where a device has a base warranty plus an upgrade or an extended contract, the
-tool reports the **latest** machine-level end date, which is when device
+tool reports the **latest** device-level end date, which is when device
 coverage actually runs out.
 
 ## Copy buttons
@@ -116,18 +140,22 @@ below; from a plain Command Prompt, go through `powershell` instead:
 powershell -NoProfile -ExecutionPolicy Bypass -File ".\Lookup-Part.ps1" PF0ABCDE
 ```
 
-For scripted use or very large batches:
+For scripted use or very large batches, the same two steps. `serials.txt`
+holds one serial per line with its machine type or model beside it:
 
 ```powershell
-# Straight from arguments
-.\Lookup-Warranty.ps1 PF0ABCDE, PF1FGHIJ
+# Step 1: write the upload file(s) for Lenovo's batch page
+.\Lookup-Warranty.ps1 -Path .\serials.txt -BatchFile "$HOME\Downloads\Lenovo batch.xlsx"
 
-# From a file, dates only, onto the clipboard
-.\Lookup-Warranty.ps1 -Path .\serials.txt -DatesOnly | Set-Clipboard
+# Step 2, after uploading and exporting: dates only, in serials.txt order, onto the clipboard
+.\Lookup-Warranty.ps1 -Path .\serials.txt -ResultPath (Get-Item "$HOME\Downloads\Query Result -*.xlsx").FullName -DatesOnly | Set-Clipboard
 
 # Full result set to CSV
-.\Lookup-Warranty.ps1 -Path .\serials.txt -CsvPath .\warranty.csv
+.\Lookup-Warranty.ps1 -Path .\serials.txt -ResultPath "$HOME\Downloads\Query Result -2026-12-03-13-12-00.xlsx" -CsvPath .\warranty.csv
 ```
+
+Without `-BatchFile` or `-ResultPath` it still calls Lenovo directly, which
+now only works for a single serial.
 
 Part lookup has its own front end:
 
@@ -149,7 +177,9 @@ The module can also be used directly:
 
 ```powershell
 Import-Module .\LenovoWarranty.psm1
-Get-LenovoWarranty PF0ABCDE, PF1FGHIJ | Format-Table
+$e = ConvertTo-LenovoBatchEntry -Text (Get-Content -Raw .\serials.txt)
+New-LenovoBatchFile -SerialNumber $e.Serial -MachineType $e.MachineType -Path "$HOME\Downloads\Lenovo batch.xlsx"
+Read-LenovoBatchResult "$HOME\Downloads\Query Result -2026-12-03-13-12-00.xlsx" -SerialNumber $e.Serial | Format-Table
 
 (Find-LenovoPart PF0ABCDE 'LCD assemblies').Matches
 Get-LenovoPartCommodity (Get-LenovoPartsList PF0ABCDE).Parts
@@ -168,23 +198,43 @@ Get-LenovoPartCommodity (Get-LenovoPartsList PF0ABCDE).Parts
 
 ## How it works
 
-It calls the same public endpoint the Lenovo support site itself uses when you
-open a product's warranty page:
+### Warranty, through Lenovo's batch page
+
+**The upload file** follows Lenovo's own template: a `Batch` sheet with
+`Machine Type | SerialOrIMEI | Comments`. It is written straight as a zip of
+XML, so no Excel is needed. Lenovo takes at most 1000 rows and 30 KB per
+file; 1000 serials come to about 12.5 KB. Each serial goes in once.
+
+**Machine type is required.** A row without one is refused ("Machine Type or
+Serial/IMEI empty"), and a wrong one comes back "Product not Found". The
+4 character type (`20VL`) and the full 10 character model (`20VLS1JC00`) both
+work.
+
+**The export** (`Query Result -<date-time>.xlsx`, sheet `Result`) has one row
+per warranty entry: `Serial`, `Machine Type`, `Model`, `Subseries`, `Type`
+(`Base` / `Upgrade`), `Code`, `Start`, `End`, `Name`, `Description`, then
+contract columns (`Contract`, `SLA`, `Begin Date`, `End Date`, ...). Serials
+Lenovo could not match are left out of it and listed in a separate error
+export (`Machine Type | SerialOrIMEI | Comments | Error`).
+
+**Reading it back** groups the rows by serial, drops component entries by
+name, takes the latest end date among base, upgrade and contract entries, and
+lines the results up with the serials you pasted, by serial, so the order
+always matches and repeats are filled in.
+
+### The old direct lookup
+
+Until late 2026 the tool called the endpoint the support site's own warranty
+page uses:
 
 ```
 POST https://pcsupport.lenovo.com/us/en/api/v4/upsell/redport/getIbaseInfo
 {"serialNumber":"PF0ABCDE"}
 ```
 
-No API key, cookie or login is needed. Because this is the per-device endpoint
-rather than the batch queue, there is no upload step, no 1000-row cap and no
-waiting on Lenovo's shared batch quota.
-
-Requests run 8 at a time and results are written back **by index**, so output
-order always matches input order regardless of which request finishes first.
-Roughly 25 serials take about 4 seconds. Requests that come back throttled or
-with a server error are retried twice; a "serial not found" answer is treated
-as final.
+Lenovo's bot protection (Akamai) now answers every request after the first
+with `HTTP 403`, so this only works for one serial at a time. `Get-LenovoWarranty`
+is kept for that case and for the warranty card on the PARTS tab.
 
 ### Part lookup
 
@@ -227,14 +277,22 @@ falls back to the next one.
 
 ## Requirements
 
-Windows PowerShell 5.1 (built into Windows) and internet access to
-`pcsupport.lenovo.com`. No install, no dependencies.
+Windows PowerShell 5.1 (built into Windows), a web browser for Lenovo's batch
+page, and internet access to `pcsupport.lenovo.com`. No install, no
+dependencies.
 
 ## Notes and caveats
 
-- This rides an undocumented internal endpoint. It has been stable for years,
-  but if Lenovo changes it, `$script:ApiUrl` and `ConvertFrom-LenovoIbaseInfo`
-  in `LenovoWarranty.psm1` are the two places to fix.
+- **Part lookup is currently blocked.** Its calls get the same `HTTP 403`
+  from Lenovo's bot protection. Lenovo's own
+  [parts lookup page](https://pcsupport.lenovo.com/us/en/partslookup) still
+  works in a browser.
+- If Lenovo changes the batch page's template or export, the places to fix
+  are `Write-LenovoBatchXlsx` (upload layout) and `Read-LenovoBatchResult`
+  (export columns) in `LenovoWarranty.psm1`.
+- The direct lookup rides an undocumented internal endpoint. If Lenovo
+  changes it, `$script:ApiUrl` and `ConvertFrom-LenovoIbaseInfo` are the two
+  places to fix.
 - Part lookup rides two more of the same kind. The product resolver is widely
   used and well understood; the parts calls are what the site's own page
   scripts make, read out of those scripts rather than documented. If they
@@ -251,6 +309,8 @@ Windows PowerShell 5.1 (built into Windows) and internet access to
   of it; "Lenovo refused the parts list" means the parts call wants
   something the tool is not sending.
 - Serials are normalised to uppercase; blank lines, commas, tabs and stray
-  quotes in pasted input are handled.
+  quotes in pasted input are handled. A machine type is told apart from a
+  serial by its shape: a digit, then 3 (type) or 9 (model) letters and
+  digits.
 - Duplicate serials are deliberately **kept**, so the output stays row-for-row
   with a column pasted out of a spreadsheet.

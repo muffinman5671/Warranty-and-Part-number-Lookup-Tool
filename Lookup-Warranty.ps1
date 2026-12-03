@@ -8,11 +8,33 @@
     file, or the pipeline, and writes the main device warranty end date for each
     one in the order supplied. Battery and other component coverage is ignored.
 
+    Since late 2026 Lenovo's bot protection refuses the direct lookup after the
+    first serial, so batches go through Lenovo's own batch page in two steps:
+
+      1. -BatchFile writes the upload file(s). Every serial needs its machine
+         type (20VL) or model (20VLS1JC00) beside it on the same line.
+      2. Upload each file at https://pcsupport.lenovo.com/us/en/warrantylookup/batchquery,
+         click Export Results, then run again with -ResultPath pointing at the
+         saved "Query Result -....xlsx" file(s).
+
+    Without either switch it calls Lenovo directly, which only works for one
+    serial at a time.
+
 .PARAMETER SerialNumber
-    Serial numbers to look up.
+    Serial numbers to look up, each optionally followed by its machine type.
 
 .PARAMETER Path
-    A text or CSV file of serial numbers, one per line.
+    A text or CSV file with one serial per line, and its machine type or
+    model on the same line (two columns pasted out of Excel work).
+
+.PARAMETER BatchFile
+    Write the upload file(s) for Lenovo's batch page here instead of looking
+    anything up. More than 1000 serials are split into several files.
+
+.PARAMETER ResultPath
+    Read Lenovo's Export Results file(s) instead of looking anything up. The
+    results come back in the order of the serials given, or in the files' own
+    order when none are.
 
 .PARAMETER DateFormat
     Layout for the dates. Defaults to MM/dd/yyyy.
@@ -31,6 +53,12 @@
 
 .EXAMPLE
     .\Lookup-Warranty.ps1 -Path .\serials.txt -CsvPath .\warranty.csv
+
+.EXAMPLE
+    .\Lookup-Warranty.ps1 -Path .\serials.txt -BatchFile "$HOME\Downloads\Lenovo batch.xlsx"
+
+.EXAMPLE
+    .\Lookup-Warranty.ps1 -Path .\serials.txt -ResultPath (Get-Item "$HOME\Downloads\Query Result -*.xlsx").FullName -DatesOnly | Set-Clipboard
 #>
 [CmdletBinding(DefaultParameterSetName = 'Args')]
 param(
@@ -46,6 +74,10 @@ param(
     [switch] $DatesOnly,
 
     [string] $CsvPath,
+
+    [string] $BatchFile,
+
+    [string[]] $ResultPath,
 
     [ValidateRange(1, 32)]
     [int] $ThrottleLimit = 8
@@ -73,21 +105,41 @@ end {
         $raw = ($collected -join "`n")
     }
 
-    $serials = @(ConvertTo-SerialList -Text $raw)
-    if ($serials.Count -eq 0) { throw 'No serial numbers supplied.' }
+    $entries = @(ConvertTo-LenovoBatchEntry -Text $raw)
+    $serials = @($entries | ForEach-Object { $_.Serial })
 
-    Write-Verbose "Looking up $($serials.Count) serial number(s)."
-
-    $shown = 0
-    $tick  = {
-        param($doneCount, $totalCount)
-        Write-Progress -Activity 'Lenovo warranty lookup' `
-                       -Status "$doneCount of $totalCount" `
-                       -PercentComplete (100 * $doneCount / $totalCount)
+    if ($BatchFile) {
+        if ($entries.Count -eq 0) { throw 'No serial numbers supplied.' }
+        $files = @(New-LenovoBatchFile -SerialNumber $serials -MachineType @($entries | ForEach-Object { $_.MachineType }) -Path $BatchFile)
+        foreach ($f in $files) { Write-Host "Wrote $($f.Rows) serial(s) to $($f.Path)" -ForegroundColor Green }
+        Write-Host "Upload each file at $(Get-LenovoBatchPageUrl), click Export Results, then run again with -ResultPath."
+        return
     }
 
-    $results = @(Get-LenovoWarranty -SerialNumber $serials -ThrottleLimit $ThrottleLimit -OnProgress $tick)
-    Write-Progress -Activity 'Lenovo warranty lookup' -Completed
+    if ($ResultPath) {
+        $files = @($ResultPath | ForEach-Object { (Resolve-Path -Path $_).ProviderPath })
+        $results = if ($serials.Count -gt 0) {
+            @(Read-LenovoBatchResult -Path $files -SerialNumber $serials)
+        } else {
+            @(Read-LenovoBatchResult -Path $files)
+        }
+    } else {
+        if ($serials.Count -eq 0) { throw 'No serial numbers supplied.' }
+        if ($serials.Count -gt 1) {
+            Write-Warning "Lenovo's bot protection usually refuses every direct lookup after the first. For a batch, use -BatchFile and then -ResultPath."
+        }
+        Write-Verbose "Looking up $($serials.Count) serial number(s)."
+
+        $tick = {
+            param($doneCount, $totalCount)
+            Write-Progress -Activity 'Lenovo warranty lookup' `
+                           -Status "$doneCount of $totalCount" `
+                           -PercentComplete (100 * $doneCount / $totalCount)
+        }
+
+        $results = @(Get-LenovoWarranty -SerialNumber $serials -ThrottleLimit $ThrottleLimit -OnProgress $tick)
+        Write-Progress -Activity 'Lenovo warranty lookup' -Completed
+    }
 
     if ($CsvPath) {
         $results | ForEach-Object {
