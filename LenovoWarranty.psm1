@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
     LenovoWarranty.psm1
 
@@ -364,6 +364,434 @@ function Format-WarrantyDate {
 
 
 
+# ==========================================================================
+#  Batch file route - Lenovo's own batch warranty page
+#
+#  Since late 2026 Lenovo's bot protection (Akamai) answers getIbaseInfo
+#  with 403 for every request after the first one in a batch. Lenovo's own
+#  batch page still works, through a real browser:
+#
+#      https://pcsupport.lenovo.com/us/en/warrantylookup/batchquery
+#
+#  It takes an .xlsx shaped like Lenovo's template - sheet "Batch", columns
+#  Machine Type | SerialOrIMEI | Comments - with at most 1000 rows and
+#  30 KB per file. Its Export Results button saves
+#  "Query Result -<date-time>.xlsx": sheet "Result", one row per warranty
+#  entry, with Type (Base / Upgrade), Start, End, Name and Description, and
+#  contract columns when there is a contract. Serials Lenovo could not find
+#  are left out of the export altogether.
+#
+#  New-LenovoBatchFile writes the upload file(s). Read-LenovoBatchResult
+#  reads the export(s) back into the same rows Get-LenovoWarranty returns,
+#  in the order the serials were pasted.
+# ==========================================================================
+
+$script:BatchPageUrl  = 'https://pcsupport.lenovo.com/us/en/warrantylookup/batchquery'
+$script:BatchMaxBytes = 30000      # the page refuses size/1000 > 30
+
+# The export has no MACHINE / COMPONENT category, so battery and pen
+# coverage is recognised by its wording instead.
+$script:ComponentPattern = '(?i)batter|\bpens?\b|stylus'
+
+Add-Type -AssemblyName System.IO.Compression -ErrorAction SilentlyContinue
+
+
+function Get-LenovoBatchPageUrl { return $script:BatchPageUrl }
+
+
+function Write-LenovoBatchXlsx {
+    <#
+        Writes one upload file in the layout of Lenovo's own template: a
+        "Batch" sheet with the template's three headers and the serials
+        under SerialOrIMEI. Built straight as a zip of XML, so it needs no
+        Excel.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string[]] $Serial,
+        [Parameter(Mandatory)] [string]   $Path,
+
+        # Lined up with Serial; Lenovo refuses a row without one.
+        [string[]] $MachineType
+    )
+
+    $ns  = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    $rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    $xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    $esc = { param($t) [Security.SecurityElement]::Escape([string]$t) }
+
+    # Shared strings, each text once; cells point at them by index.
+    $strings = New-Object System.Collections.Generic.List[string]
+    $index   = @{}
+    $ref = {
+        param([string] $Text)
+        if (-not $index.ContainsKey($Text)) { $index[$Text] = $strings.Count; [void]$strings.Add($Text) }
+        return $index[$Text]
+    }
+
+    $sheet = New-Object Text.StringBuilder
+    [void]$sheet.Append("$xml<worksheet xmlns=`"$ns`">")
+    [void]$sheet.Append('<cols><col min="1" max="1" width="16" customWidth="1"/><col min="2" max="3" width="22" customWidth="1"/></cols>')
+    [void]$sheet.Append('<sheetData><row r="1">')
+    [void]$sheet.Append("<c r=`"A1`" t=`"s`"><v>$(& $ref 'Machine Type')</v></c>")
+    [void]$sheet.Append("<c r=`"B1`" t=`"s`"><v>$(& $ref 'SerialOrIMEI')</v></c>")
+    [void]$sheet.Append("<c r=`"C1`" t=`"s`"><v>$(& $ref 'Comments')</v></c></row>")
+    for ($i = 0; $i -lt $Serial.Count; $i++) {
+        $r  = $i + 2
+        $mt = if ($MachineType -and $i -lt $MachineType.Count) { ([string]$MachineType[$i]).Trim() } else { '' }
+        [void]$sheet.Append("<row r=`"$r`">")
+        if ($mt) { [void]$sheet.Append("<c r=`"A$r`" t=`"s`"><v>$(& $ref $mt)</v></c>") }
+        [void]$sheet.Append("<c r=`"B$r`" t=`"s`"><v>$(& $ref $Serial[$i])</v></c></row>")
+    }
+    [void]$sheet.Append('</sheetData></worksheet>')
+
+    $sst = New-Object Text.StringBuilder
+    [void]$sst.Append("$xml<sst xmlns=`"$ns`" count=`"$($strings.Count)`" uniqueCount=`"$($strings.Count)`">")
+    foreach ($s in $strings) { [void]$sst.Append('<si><t>' + (& $esc $s) + '</t></si>') }
+    [void]$sst.Append('</sst>')
+
+    $parts = [ordered]@{
+        '[Content_Types].xml' = "$xml<Types xmlns=`"http://schemas.openxmlformats.org/package/2006/content-types`">" +
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+            '<Default Extension="xml" ContentType="application/xml"/>' +
+            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+            '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+            '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>' +
+            '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+            '</Types>'
+        '_rels/.rels' = "$xml<Relationships xmlns=`"http://schemas.openxmlformats.org/package/2006/relationships`">" +
+            "<Relationship Id=`"rId1`" Type=`"$rel/officeDocument`" Target=`"xl/workbook.xml`"/></Relationships>"
+        'xl/workbook.xml' = "$xml<workbook xmlns=`"$ns`" xmlns:r=`"$rel`"><sheets><sheet name=`"Batch`" sheetId=`"1`" r:id=`"rId1`"/></sheets></workbook>"
+        'xl/_rels/workbook.xml.rels' = "$xml<Relationships xmlns=`"http://schemas.openxmlformats.org/package/2006/relationships`">" +
+            "<Relationship Id=`"rId1`" Type=`"$rel/worksheet`" Target=`"worksheets/sheet1.xml`"/>" +
+            "<Relationship Id=`"rId2`" Type=`"$rel/sharedStrings`" Target=`"sharedStrings.xml`"/>" +
+            "<Relationship Id=`"rId3`" Type=`"$rel/styles`" Target=`"styles.xml`"/></Relationships>"
+        'xl/styles.xml' = "$xml<styleSheet xmlns=`"$ns`">" +
+            '<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>' +
+            '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' +
+            '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
+            '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+            '<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>' +
+            '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'
+        'xl/worksheets/sheet1.xml' = $sheet.ToString()
+        'xl/sharedStrings.xml'     = $sst.ToString()
+    }
+
+    $utf8 = New-Object Text.UTF8Encoding($false)
+    $fs   = [IO.File]::Open($Path, [IO.FileMode]::Create)
+    try {
+        $zip = New-Object IO.Compression.ZipArchive($fs, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($name in $parts.Keys) {
+                $entry  = $zip.CreateEntry($name, [IO.Compression.CompressionLevel]::Optimal)
+                $writer = New-Object IO.StreamWriter($entry.Open(), $utf8)
+                try { $writer.Write($parts[$name]) } finally { $writer.Dispose() }
+            }
+        } finally { $zip.Dispose() }
+    } finally { $fs.Dispose() }
+}
+
+
+function ConvertTo-LenovoBatchEntry {
+    <#
+    .SYNOPSIS
+        Reads pasted serials, with their machine types, one entry per line.
+
+    .DESCRIPTION
+        Lenovo's batch page needs a machine type beside every serial: the
+        4 character type (20VL) or the full 10 character model (20VLS1JC00).
+        Each line can be:
+          - two columns pasted from Excel, serial and type in either order
+          - a scanned label code, the model then the serial with nothing
+            between (20VLS1JC00PF0ABCDE), with or without a leading 1S
+          - a serial alone, which comes back with no MachineType
+        A type is told apart by its shape: a digit, then 3 or 9 letters
+        and digits. Lines with no type and several values (PF0ABCDE,
+        PF1FGHIJ) give one entry per value. Order and repeats are kept.
+    #>
+    [CmdletBinding()]
+    param([string] $Text)
+
+    if ([string]::IsNullOrWhiteSpace($Text)) { return }
+
+    $isType = '^\d[A-Z0-9]{3}$|^\d[A-Z0-9]{9}$'
+    foreach ($line in ($Text -split '\r?\n')) {
+        $tokens = @($line -split '[,;\t ]+' | ForEach-Object { $_.Trim().Trim('"').Trim().ToUpperInvariant() } | Where-Object { $_ })
+        if ($tokens.Count -eq 0) { continue }
+
+        if ($tokens.Count -eq 1) {
+            $t = $tokens[0]
+            if ($t.Length -eq 20 -and $t.StartsWith('1S')) { $t = $t.Substring(2) }
+            if ($t.Length -ge 17 -and $t.Length -le 20 -and $t.Substring(0, 10) -match $isType) {
+                [pscustomobject]@{ Serial = $t.Substring(10); MachineType = $t.Substring(0, 10) }
+            } else {
+                [pscustomobject]@{ Serial = $t; MachineType = '' }
+            }
+            continue
+        }
+
+        $type   = @($tokens | Where-Object { $_ -match $isType }) | Select-Object -First 1
+        $others = @($tokens | Where-Object { $_ -notmatch $isType })
+        if ($type -and $others.Count -ge 1) {
+            [pscustomobject]@{ Serial = $others[0]; MachineType = $type }
+            foreach ($o in ($others | Select-Object -Skip 1)) { [pscustomobject]@{ Serial = $o; MachineType = '' } }
+        } else {
+            foreach ($t in $tokens) { [pscustomobject]@{ Serial = $t; MachineType = '' } }
+        }
+    }
+}
+
+
+function New-LenovoBatchFile {
+    <#
+    .SYNOPSIS
+        Writes the upload file(s) for Lenovo's batch warranty page.
+
+    .DESCRIPTION
+        Every row needs a machine type (4 character type or 10 character
+        model) lined up with its serial; Lenovo refuses a row without one,
+        so such serials are left out with a warning. Each serial goes in
+        once, in the order first seen: a repeat would only use up Lenovo's
+        row limit, and Read-LenovoBatchResult fills repeats back in. More
+        than MaxRows serials are split across several files, named
+        "<name> (1 of 3).xlsx" and so on. Returns one object per file
+        written, with its Path, Rows and Bytes.
+
+    .EXAMPLE
+        New-LenovoBatchFile PF0ABCDE, PF1FGHIJ -MachineType 20VL, 21AH -Path "$HOME\Downloads\Lenovo batch.xlsx"
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory, Position = 0)] [string[]] $SerialNumber,
+        [Parameter(Mandatory)] [AllowEmptyString()] [string[]] $MachineType,
+        [Parameter(Mandatory)] [string] $Path,
+        [ValidateRange(1, 1000)] [int] $MaxRows = 1000
+    )
+
+    $seen    = @{}
+    $unique  = New-Object System.Collections.Generic.List[string]
+    $types   = New-Object System.Collections.Generic.List[string]
+    $noType  = New-Object System.Collections.Generic.List[string]
+    for ($i = 0; $i -lt $SerialNumber.Count; $i++) {
+        $u = ([string]$SerialNumber[$i]).Trim().ToUpperInvariant()
+        if (-not $u -or $seen.ContainsKey($u)) { continue }
+        $mt = if ($i -lt $MachineType.Count) { ([string]$MachineType[$i]).Trim().ToUpperInvariant() } else { '' }
+        if (-not $mt) { if (-not $noType.Contains($u)) { [void]$noType.Add($u) }; continue }
+        $seen[$u] = $true
+        [void]$unique.Add($u)
+        [void]$types.Add($mt)
+    }
+    if ($noType.Count -gt 0) {
+        Write-Warning "$($noType.Count) serial(s) left out for having no machine type: $(($noType | Select-Object -First 5) -join ', ')$(if ($noType.Count -gt 5) { ', ...' })"
+    }
+    if ($unique.Count -eq 0) { throw 'No serial numbers with a machine type supplied.' }
+
+    $full = [IO.Path]::GetFullPath($Path)
+    $dir  = [IO.Path]::GetDirectoryName($full)
+    $stem = [IO.Path]::GetFileNameWithoutExtension($full)
+    if (-not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Path $dir) }
+
+    $chunks = [int][Math]::Ceiling($unique.Count / $MaxRows)
+    for ($c = 0; $c -lt $chunks; $c++) {
+        $start = $c * $MaxRows
+        $take  = [Math]::Min($MaxRows, $unique.Count - $start)
+        $part  = $unique.GetRange($start, $take).ToArray()
+        $name  = if ($chunks -eq 1) { "$stem.xlsx" } else { "$stem ($($c + 1) of $chunks).xlsx" }
+        $file  = Join-Path $dir $name
+
+        Write-LenovoBatchXlsx -Serial $part -MachineType $types.GetRange($start, $take).ToArray() -Path $file
+        $bytes = (Get-Item -LiteralPath $file).Length
+        if ($bytes -gt $script:BatchMaxBytes) {
+            throw "$name is $bytes bytes, over Lenovo's 30 KB limit. Use a smaller -MaxRows."
+        }
+        [pscustomobject]@{ Path = $file; Rows = $part.Count; Bytes = $bytes }
+    }
+}
+
+
+function ConvertFrom-LenovoSheetDate {
+    <#  A date cell from Lenovo's export: text such as 2025-08-04, or an Excel day number. #>
+    param([string] $Text)
+
+    $t = ([string]$Text).Trim()
+    if (-not $t) { return $null }
+    $n = 0.0
+    if ($t -match '^\d{5}(\.\d+)?$' -and [double]::TryParse($t, [Globalization.NumberStyles]::Float,
+            [Globalization.CultureInfo]::InvariantCulture, [ref]$n)) {
+        return [datetime]::FromOADate($n).Date
+    }
+    $d = ConvertTo-DateOrNull $t
+    if ($null -ne $d) { return $d.Date }
+    return $null
+}
+
+
+function Read-LenovoBatchResult {
+    <#
+    .SYNOPSIS
+        Reads Lenovo batch page exports back into one warranty row per serial.
+
+    .DESCRIPTION
+        Takes one or more "Query Result -....xlsx" files saved with the batch
+        page's Export Results button. For each serial it keeps the device
+        coverage only - battery and pen entries are dropped by their wording,
+        since the export carries no category - and reports the latest end
+        date among the base warranty, upgrades and contracts.
+
+        With SerialNumber, the rows come back in exactly that order,
+        repeats included, and a serial missing from every file comes back
+        with an Error. Without it, they come back in the files' own order.
+
+        The rows have the same fields as Get-LenovoWarranty's, so the GUI,
+        Format-WarrantyDate and the CSV export treat them the same way.
+
+    .EXAMPLE
+        Read-LenovoBatchResult (Get-Item "$HOME\Downloads\Query Result -*.xlsx").FullName -SerialNumber PF0ABCDE, PF1FGHIJ
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory, Position = 0)] [string[]] $Path,
+        [string[]] $SerialNumber,
+        [datetime] $Today = (Get-Date).Date
+    )
+
+    $val = {
+        param($Rec, [string] $Key)
+        if ($Rec.Contains($Key) -and $null -ne $Rec[$Key]) { return ([string]$Rec[$Key]).Trim() }
+        return ''
+    }
+
+    $entries = @{}
+    $order   = New-Object System.Collections.Generic.List[string]
+    $errors  = @{}         # SERIAL -> Lenovo's reason, from an error list export
+
+    foreach ($p in $Path) {
+        $file  = (Resolve-Path -LiteralPath $p).ProviderPath
+        $bytes = [IO.File]::ReadAllBytes($file)
+        try {
+            # A results export (Serial ... End ...) or the error list export
+            # (Machine Type | SerialOrIMEI | Comments | Error).
+            $records = @(ConvertFrom-LenovoXlsx -Bytes $bytes `
+                            -HeaderPattern '(?i)^(?=.*\bserial\b)(?=.*\bend\b)|^(?=.*serialorimei)(?=.*\berror\b)')
+        } catch {
+            throw "$([IO.Path]::GetFileName($file)) is not a Lenovo export. Use the files the batch page's Export buttons save (Query Result -....xlsx, and optionally BatchUpload error list-....xlsx)."
+        }
+
+        if ($records.Count -gt 0 -and $records[0].Contains('SerialOrIMEI') -and $records[0].Contains('Error')) {
+            foreach ($rec in $records) {
+                $serial = (& $val $rec 'SerialOrIMEI').ToUpperInvariant()
+                $why    = & $val $rec 'Error'
+                if ($serial -and $why) { $errors[$serial] = $why }
+            }
+            continue
+        }
+
+        foreach ($rec in $records) {
+            $serial = (& $val $rec 'Serial').ToUpperInvariant()
+            if (-not $serial) { continue }
+            if (-not $entries.ContainsKey($serial)) {
+                $entries[$serial] = New-Object System.Collections.Generic.List[object]
+                [void]$order.Add($serial)
+            }
+            [void]$entries[$serial].Add($rec)
+        }
+    }
+
+    $rows = @{}
+    foreach ($serial in $order) {
+        $recs = $entries[$serial]
+        $first = $recs[0]
+
+        $mt    = & $val $first 'Machine Type'
+        $model = & $val $first 'Model'
+        $row = [ordered]@{
+            Serial        = $serial
+            WarrantyEnd   = $null
+            WarrantyStart = $null
+            WarrantyName  = ''
+            Product       = (& $val $first 'Subseries') -replace '-', ' '    # THINKPAD-L13-YOGA-GEN-2-... reads better spaced
+            MachineType   = if ($model -and $mt -and $model.StartsWith($mt, [StringComparison]::OrdinalIgnoreCase)) { $model } else { "$mt$model" }
+            ShipDate      = $null
+            Status        = ''
+            Error         = ''
+        }
+
+        # Every coverage line for the serial: the base and upgrade rows, and a
+        # contract wherever one is listed beside them.
+        $cands = New-Object System.Collections.Generic.List[object]
+        foreach ($rec in $recs) {
+            $name = & $val $rec 'Name'
+            $desc = & $val $rec 'Description'
+            $end  = ConvertFrom-LenovoSheetDate (& $val $rec 'End')
+
+            # Judge by the name (or the code when there is no name), never the
+            # description: the main warranty's own description says
+            # "Batteries have a one year warranty".
+            $label = if ($name) { $name } else { & $val $rec 'Code' }
+            if ($null -ne $end -and $label -notmatch $script:ComponentPattern) {
+                [void]$cands.Add([pscustomobject]@{
+                    End = $end; Start = ConvertFrom-LenovoSheetDate (& $val $rec 'Start')
+                    Name = if ($name) { $name } else { $desc }; Type = & $val $rec 'Type'
+                })
+            }
+
+            $contract = & $val $rec 'Contract'
+            $cEnd     = ConvertFrom-LenovoSheetDate (& $val $rec 'End Date')
+            if ($contract -and $null -ne $cEnd) {
+                $sla = & $val $rec 'SLA'
+                [void]$cands.Add([pscustomobject]@{
+                    End = $cEnd; Start = ConvertFrom-LenovoSheetDate (& $val $rec 'Begin Date')
+                    Name = if ($sla) { "Contract $contract ($sla)" } else { "Contract $contract" }; Type = 'Contract'
+                })
+            }
+        }
+
+        if ($cands.Count -eq 0) {
+            $row.Error = 'No device warranty on record'
+        } else {
+            # Covered until the last device level line runs out. On a tie, an
+            # upgrade or contract says more about the service than the base.
+            $best = $null
+            foreach ($c in $cands) {
+                if ($null -eq $best -or $c.End -gt $best.End -or
+                    ($c.End -eq $best.End -and $best.Type -eq 'Base' -and $c.Type -ne 'Base')) { $best = $c }
+            }
+            $row.WarrantyEnd   = $best.End
+            $row.WarrantyStart = $best.Start
+            $row.WarrantyName  = $best.Name
+            $row.Status        = if ($best.End -ge $Today) { 'In warranty' } else { 'Out of warranty' }
+        }
+        $rows[$serial] = [pscustomobject]$row
+    }
+
+    $missing = {
+        param([string] $Serial)
+        # Lenovo leaves a serial it could not match out of the results export;
+        # its error list says why, when that file was loaded too.
+        $why = if ($errors.ContainsKey($Serial)) { $errors[$Serial] } else { 'Not found - check type' }
+        if ($why -match '(?i)^product not found') { $why = 'Not found - check type' }
+        [pscustomobject][ordered]@{
+            Serial = $Serial; WarrantyEnd = $null; WarrantyStart = $null; WarrantyName = ''
+            Product = ''; MachineType = ''; ShipDate = $null; Status = ''
+            Error = $why
+        }
+    }
+
+    if (-not $SerialNumber) {
+        foreach ($serial in $order) { $rows[$serial] }
+        foreach ($serial in $errors.Keys) { if (-not $rows.ContainsKey($serial)) { & $missing $serial } }
+        return
+    }
+
+    foreach ($s in $SerialNumber) {
+        if (-not $s -or -not $s.Trim()) { continue }
+        $u = $s.Trim().ToUpperInvariant()
+        if ($rows.ContainsKey($u)) { $rows[$u] } else { & $missing $u }
+    }
+}
+
+
+
 
 # ==========================================================================
 #  Part lookup
@@ -722,7 +1150,14 @@ function ConvertFrom-LenovoXlsx {
         Excel, no COM, no third party module.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)] [byte[]] $Bytes)
+    param(
+        [Parameter(Mandatory)] [byte[]] $Bytes,
+
+        # What the header row looks like. Defaults to the parts list header.
+        [string] $HeaderPattern
+    )
+
+    if (-not $HeaderPattern) { $HeaderPattern = $script:PartsHeaderPattern }
 
     $colIndex = {
         param([string] $Ref)
@@ -790,7 +1225,7 @@ function ConvertFrom-LenovoXlsx {
             $headerAt = -1
             for ($i = 0; $i -lt $rows.Count; $i++) {
                 $texts = @($rows[$i].Values | Where-Object { $_ })
-                if ($texts.Count -ge 2 -and ($texts -join ' ') -match $script:PartsHeaderPattern) { $headerAt = $i; break }
+                if ($texts.Count -ge 2 -and ($texts -join ' ') -match $HeaderPattern) { $headerAt = $i; break }
             }
             if ($headerAt -lt 0) { continue }
 
@@ -1499,6 +1934,8 @@ function Find-LenovoPart {
 Export-ModuleMember -Function Get-LenovoWarranty, ConvertTo-SerialList,
                               Format-WarrantyDate, ConvertFrom-LenovoIbaseInfo,
                               ConvertTo-DateOrNull,
+                              New-LenovoBatchFile, Read-LenovoBatchResult, Get-LenovoBatchPageUrl,
+                              ConvertTo-LenovoBatchEntry,
                               Get-LenovoProduct, Get-LenovoPartsList, Find-LenovoPart,
                               Get-LenovoPartCommodity, Resolve-LenovoPartCommodity, Select-LenovoPart,
                               ConvertTo-LenovoPartRows, ConvertFrom-LenovoXlsx,

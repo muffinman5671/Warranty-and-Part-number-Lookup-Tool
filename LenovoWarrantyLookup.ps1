@@ -302,7 +302,7 @@ $split.SplitterDistance = 250
 
 # ---- left ----
 $lblIn           = New-Object System.Windows.Forms.Label
-$lblIn.Text      = 'SERIAL NUMBERS'
+$lblIn.Text      = 'SERIAL + MACHINE TYPE'
 $lblIn.Font      = $fontLabel
 $lblIn.ForeColor = $navy
 $lblIn.AutoSize  = $true
@@ -350,7 +350,7 @@ $grid = New-BrutalGrid -FillColumn 'Product' -Columns @(
     @{ N = 'WarrantyEnd'; H = 'ENDS';     W = 114 },
     @{ N = 'Status';      H = 'STATUS';   W = 92  },
     @{ N = 'Product';     H = 'PRODUCT';  W = 240 },
-    @{ N = 'Note';        H = 'COVERAGE'; W = 190 }
+    @{ N = 'Note';        H = 'COVERAGE'; W = 214 }
 )
 $gridBox.Controls.Add($grid)
 
@@ -372,13 +372,16 @@ $bar.Anchor    = 'Left,Right,Bottom'
 $bar.BackColor = $bone
 $form.Controls.Add($bar)
 
-$btnLookup    = New-BrutalButton -Text 'LOOK UP'    -X 0   -Width 132 -Fill $crimson -Ink $paper
-$btnCopyDates = New-BrutalButton -Text 'COPY DATES' -X 146 -Width 132 -Fill $magenta -Ink $paper
-$btnCopyTable = New-BrutalButton -Text 'COPY TABLE' -X 292 -Width 132 -Fill $paper   -Ink $navy
-$btnSaveCsv   = New-BrutalButton -Text 'SAVE CSV'   -X 438 -Width 118 -Fill $paper   -Ink $navy
-$btnClear     = New-BrutalButton -Text 'CLEAR'      -X 570 -Width  94 -Fill $paper   -Ink $navy
+# Two steps through Lenovo's own batch page: MAKE FILE writes the upload
+# file, LOAD RESULTS reads back what its Export Results button saved.
+$btnMakeFile  = New-BrutalButton -Text 'MAKE FILE'    -X 0   -Width 118 -Fill $crimson -Ink $paper
+$btnLoad      = New-BrutalButton -Text 'LOAD RESULTS' -X 132 -Width 142 -Fill $crimson -Ink $paper
+$btnCopyDates = New-BrutalButton -Text 'COPY DATES'   -X 288 -Width 124 -Fill $magenta -Ink $paper
+$btnCopyTable = New-BrutalButton -Text 'COPY TABLE'   -X 426 -Width 124 -Fill $paper   -Ink $navy
+$btnSaveCsv   = New-BrutalButton -Text 'SAVE CSV'     -X 564 -Width 104 -Fill $paper   -Ink $navy
+$btnClear     = New-BrutalButton -Text 'CLEAR'        -X 682 -Width  80 -Fill $paper   -Ink $navy
 
-foreach ($b in @($btnLookup, $btnCopyDates, $btnCopyTable, $btnSaveCsv, $btnClear)) {
+foreach ($b in @($btnMakeFile, $btnLoad, $btnCopyDates, $btnCopyTable, $btnSaveCsv, $btnClear)) {
     $bar.Controls.Add($b.Tag.Shadow)
     $bar.Controls.Add($b)
     $b.BringToFront()
@@ -389,10 +392,10 @@ $lblFmt.Text      = 'FORMAT'
 $lblFmt.Font      = $fontSub
 $lblFmt.ForeColor = $navy
 $lblFmt.AutoSize  = $true
-$lblFmt.Location  = New-Object System.Drawing.Point(686, 21)
+$lblFmt.Location  = New-Object System.Drawing.Point(780, 21)
 $bar.Controls.Add($lblFmt)
 
-$fmtBox = New-BorderBox -X 744 -Y 10 -W 132 -H 30
+$fmtBox = New-BorderBox -X 834 -Y 10 -W 124 -H 30
 $bar.Controls.Add($fmtBox)
 
 $cboFmt                = New-Object System.Windows.Forms.ComboBox
@@ -405,27 +408,6 @@ $cboFmt.Dock           = 'Fill'
 [void]$cboFmt.Items.AddRange(@('MM/dd/yyyy', 'yyyy-MM-dd', 'dd/MM/yyyy', 'M/d/yyyy'))
 $cboFmt.SelectedIndex  = 0
 $fmtBox.Controls.Add($cboFmt)
-
-# Blocky progress meter, drawn rather than themed.
-$progShell           = New-Object System.Windows.Forms.Panel
-$progShell.Location  = New-Object System.Drawing.Point(896, 10)
-$progShell.Size      = New-Object System.Drawing.Size(168, 30)
-$progShell.Anchor    = 'Right,Bottom'
-$progShell.BackColor = $navy
-$progShell.Padding   = New-Object System.Windows.Forms.Padding($BORDER)
-$progShell.Visible   = $false
-$bar.Controls.Add($progShell)
-
-$progTrack           = New-Object System.Windows.Forms.Panel
-$progTrack.Dock      = 'Fill'
-$progTrack.BackColor = $paper
-$progShell.Controls.Add($progTrack)
-
-$progFill            = New-Object System.Windows.Forms.Panel
-$progFill.Location   = New-Object System.Drawing.Point(0, 0)
-$progFill.Size       = New-Object System.Drawing.Size(0, 24)
-$progFill.BackColor  = $crimson
-$progTrack.Controls.Add($progFill)
 
 $status           = New-Object System.Windows.Forms.Label
 $status.Text      = 'READY'
@@ -634,8 +616,12 @@ $script:Results = @()
 function Get-CurrentFormat { return [string]$cboFmt.SelectedItem }
 
 function Update-InputCount {
-    $n = @(ConvertTo-SerialList -Text $txtIn.Text).Count
+    $entries = @(ConvertTo-LenovoBatchEntry -Text $txtIn.Text)
+    $n       = $entries.Count
+    $noType  = @($entries | Where-Object { -not $_.MachineType }).Count
     $lblCount.Text = if ($n -eq 1) { '1 SERIAL' } else { "$n SERIALS" }
+    if ($noType -gt 0) { $lblCount.Text += " - $noType NO TYPE" }
+    $lblCount.ForeColor = if ($noType -gt 0) { $magenta } else { $navy }
 }
 
 function Set-Status {
@@ -651,13 +637,6 @@ function Set-Status {
     $Target.ForeColor = $Color
     $Target.Visible   = $true
     $Target.Left      = $Target.Parent.ClientSize.Width - $Target.PreferredSize.Width
-}
-
-function Set-Progress {
-    param([int]$Done, [int]$Total)
-    if ($Total -le 0) { return }
-    $w = [int]($progTrack.ClientSize.Width * $Done / $Total)
-    $progFill.Size = New-Object System.Drawing.Size($w, $progTrack.ClientSize.Height)
 }
 
 function Get-WarrantyStatusText {
@@ -757,54 +736,117 @@ function Copy-ToClipboardSafe {
     Set-Status 'CLIPBOARD BLOCKED' $magenta -Target $Target
 }
 
-function Invoke-Lookup {
-    $serials = @(ConvertTo-SerialList -Text $txtIn.Text)
+function Get-DownloadsFolder {
+    <#  The real Downloads folder, even when it has been moved (OneDrive and the like). #>
+    try {
+        $p = (New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path
+        if ($p -and (Test-Path -LiteralPath $p)) { return $p }
+    } catch { }
+    return (Join-Path $env:USERPROFILE 'Downloads')
+}
 
-    if ($serials.Count -eq 0) {
+function New-PlaceholderRow {
+    <#  A grid row for a serial before Lenovo has answered for it. #>
+    param([string] $Serial, [string] $Note, [string] $Problem)
+    return [pscustomobject]@{
+        Serial = $Serial; WarrantyEnd = $null; WarrantyStart = $null; WarrantyName = $Note
+        Product = ''; MachineType = ''; ShipDate = $null; Status = ''; Error = $Problem
+    }
+}
+
+function Invoke-MakeFile {
+    <#
+        Step 1. Lenovo's own lookup refuses anything but a real browser, so
+        write the upload file for its batch page, then open that page and
+        the folder holding the file. Lenovo needs a machine type beside
+        every serial; serials without one are flagged and left out.
+    #>
+    $entries = @(ConvertTo-LenovoBatchEntry -Text $txtIn.Text)
+    if ($entries.Count -eq 0) {
         Set-Status 'PASTE SERIALS FIRST' $magenta
         return
     }
 
-    foreach ($b in @($btnLookup, $btnClear, $btnCopyDates, $btnCopyTable, $btnSaveCsv)) {
-        Set-BlockEnabled $b $false
-    }
+    $script:Results = @($entries | ForEach-Object {
+        if ($_.MachineType) { New-PlaceholderRow $_.Serial 'Waiting for Lenovo results' '' }
+        else                { New-PlaceholderRow $_.Serial '' 'Needs machine type' }
+    })
+    Update-Grid
+    foreach ($b in @($btnCopyDates, $btnCopyTable, $btnSaveCsv)) { Set-BlockEnabled $b $false }
 
-    $status.Visible   = $false
-    $progShell.Visible = $true
-    $progFill.Size    = New-Object System.Drawing.Size(0, $progTrack.ClientSize.Height)
-    $form.Cursor      = [System.Windows.Forms.Cursors]::WaitCursor
-
-    # Each completed request advances the meter and lets the window repaint, so
-    # the UI stays alive through a long batch.
-    $tick = {
-        param($doneCount, $totalCount)
-        Set-Progress $doneCount $totalCount
-        [System.Windows.Forms.Application]::DoEvents()
+    $typed = @($entries | Where-Object { $_.MachineType })
+    if ($typed.Count -eq 0) {
+        Set-Status 'ADD MACHINE TYPES FIRST' $magenta
+        return
     }
 
     try {
-        $script:Results = @(Get-LenovoWarranty -SerialNumber $serials -OnProgress $tick)
+        $name  = "Lenovo batch upload $(Get-Date -Format 'yyyy-MM-dd HHmm').xlsx"
+        $files = @(New-LenovoBatchFile -SerialNumber $typed.Serial -MachineType $typed.MachineType `
+                        -Path (Join-Path (Get-DownloadsFolder) $name) -WarningAction SilentlyContinue)
+    } catch {
+        Set-Status "FILE FAILED: $($_.Exception.Message)" $magenta
+        return
+    }
+
+    # Show the file, and open the page it goes to.
+    try { Start-Process explorer.exe "/select,`"$($files[0].Path)`"" } catch { }
+    try { Start-Process (Get-LenovoBatchPageUrl) } catch { }
+
+    $missing = $entries.Count - $typed.Count
+    $what    = if ($files.Count -eq 1) { 'FILE SAVED' } else { "$($files.Count) FILES SAVED" }
+    if ($missing -gt 0) { Set-Status "$what - $missing NO TYPE" $magenta }
+    else                { Set-Status "$what - UPLOAD IT" $crimson }
+}
+
+function Invoke-LoadResults {
+    <#
+        Step 2. Read the file(s) the batch page's Export Results button
+        saved, and line them up with the serials in the box, repeats and
+        all. The error list export can be picked too, for Lenovo's reasons.
+    #>
+    $dlg = New-Object System.Windows.Forms.OpenFileDialog
+    $dlg.Title            = "Pick Lenovo's Export Results file(s)"
+    $dlg.InitialDirectory = Get-DownloadsFolder
+    $dlg.Filter           = 'Lenovo exports|Query Result*.xlsx;BatchUpload error list*.xlsx|Excel files (*.xlsx)|*.xlsx'
+    $dlg.Multiselect      = $true
+    if ($dlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+
+    Import-ResultFile -Path $dlg.FileNames
+}
+
+function Import-ResultFile {
+    param([string[]] $Path)
+
+    $entries = @(ConvertTo-LenovoBatchEntry -Text $txtIn.Text)
+    $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+    try {
+        if ($entries.Count -gt 0) {
+            $rows = @(Read-LenovoBatchResult -Path $Path -SerialNumber $entries.Serial)
+            # A serial that went in without a type was never sent to Lenovo.
+            for ($i = 0; $i -lt $rows.Count; $i++) {
+                if (-not $entries[$i].MachineType -and -not $rows[$i].WarrantyEnd) {
+                    $rows[$i] = New-PlaceholderRow $entries[$i].Serial '' 'Needs machine type'
+                }
+            }
+        } else {
+            # Nothing pasted: show the files' own order.
+            $rows = @(Read-LenovoBatchResult -Path $Path)
+            $txtIn.Text = ($rows | ForEach-Object { "$($_.Serial)`t$($_.MachineType)".TrimEnd() }) -join "`r`n"
+        }
+        $script:Results = $rows
         Update-Grid
 
-        $found  = @($script:Results | Where-Object { $_.WarrantyEnd }).Count
-        $failed = $script:Results.Count - $found
+        foreach ($b in @($btnCopyDates, $btnCopyTable, $btnSaveCsv)) { Set-BlockEnabled $b $true }
 
-        foreach ($b in @($btnCopyDates, $btnCopyTable, $btnSaveCsv)) {
-            Set-BlockEnabled $b $true
-        }
-
-        if ($failed -gt 0) {
-            Set-Status "$found/$($script:Results.Count) FOUND - $failed MISSED" $magenta
-        } else {
-            Set-Status "$found/$found FOUND" $crimson
-        }
+        $found  = @($rows | Where-Object { $_.WarrantyEnd }).Count
+        $failed = $rows.Count - $found
+        if ($failed -gt 0) { Set-Status "$found/$($rows.Count) FOUND - $failed MISSED" $magenta }
+        else               { Set-Status "$found/$found FOUND" $crimson }
     } catch {
-        Set-Status "FAILED: $($_.Exception.Message)" $magenta
+        Set-Status "LOAD FAILED: $($_.Exception.Message)" $magenta
     } finally {
-        $progShell.Visible = $false
-        $form.Cursor       = [System.Windows.Forms.Cursors]::Default
-        Set-BlockEnabled $btnLookup $true
-        Set-BlockEnabled $btnClear  $true
+        $form.Cursor = [System.Windows.Forms.Cursors]::Default
     }
 }
 
@@ -1055,7 +1097,8 @@ $tabParts.Add_Click({ Set-Mode 'Parts' })
 
 $txtIn.Add_TextChanged({ Update-InputCount })
 
-$btnLookup.Add_Click({ Invoke-Lookup })
+$btnMakeFile.Add_Click({ Invoke-MakeFile })
+$btnLoad.Add_Click({ Invoke-LoadResults })
 
 $btnCopyDates.Add_Click({ Copy-ToClipboardSafe -Text (Get-DatesText) -Label 'DATES' })
 
@@ -1102,11 +1145,11 @@ $btnSaveCsv.Add_Click({
     }
 })
 
-# Ctrl+Enter runs the lookup from the serial box.
+# Ctrl+Enter makes the upload file from the serial box.
 $txtIn.Add_KeyDown({
     if ($_.Control -and $_.KeyCode -eq [System.Windows.Forms.Keys]::Enter) {
         $_.SuppressKeyPress = $true
-        Invoke-Lookup
+        Invoke-MakeFile
     }
 })
 
@@ -1153,6 +1196,10 @@ $form.Add_Shown({
     foreach ($b in @($btnCopyDates, $btnCopyTable, $btnSaveCsv, $btnCopyPart, $btnCopyPTable)) { Set-BlockEnabled $b $false }
     Set-Mode 'Warranty'
 })
+
+# Widened after everything is laid out, so the anchored controls stretch
+# with it and the status line has room beside the six warranty buttons.
+$form.Width = 1200
 
 [void]$form.ShowDialog()
 $form.Dispose()
