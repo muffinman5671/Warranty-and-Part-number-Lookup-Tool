@@ -389,6 +389,16 @@ function Format-WarrantyDate {
 $script:BatchPageUrl  = 'https://pcsupport.lenovo.com/us/en/warrantylookup/batchquery'
 $script:BatchMaxBytes = 30000      # the page refuses size/1000 > 30
 
+# A machine type (20VL) or full model (20VLS1JC00): a digit, then 3 or 9
+# letters and digits.
+$script:MachineTypePattern = '^\d[A-Z0-9]{3}$|^\d[A-Z0-9]{9}$'
+
+# Machine types Lenovo has confirmed, remembered per serial so a serial seen
+# before needs no type next time. Real serials, so it lives on this PC only,
+# never in the repo.
+$script:TypeMemoryPath = if ($env:LENOVO_WARRANTY_TYPE_MEMORY) { $env:LENOVO_WARRANTY_TYPE_MEMORY }
+                         else { Join-Path $env:LOCALAPPDATA 'LenovoWarrantyLookup\machine-types.csv' }
+
 # The export has no MACHINE / COMPONENT category, so battery and pen
 # coverage is recognised by its wording instead.
 $script:ComponentPattern = '(?i)batter|\bpens?\b|stylus'
@@ -514,7 +524,7 @@ function ConvertTo-LenovoBatchEntry {
 
     if ([string]::IsNullOrWhiteSpace($Text)) { return }
 
-    $isType = '^\d[A-Z0-9]{3}$|^\d[A-Z0-9]{9}$'
+    $isType = $script:MachineTypePattern
     foreach ($line in ($Text -split '\r?\n')) {
         $tokens = @($line -split '[,;\t ]+' | ForEach-Object { $_.Trim().Trim('"').Trim().ToUpperInvariant() } | Where-Object { $_ })
         if ($tokens.Count -eq 0) { continue }
@@ -538,6 +548,119 @@ function ConvertTo-LenovoBatchEntry {
         } else {
             foreach ($t in $tokens) { [pscustomobject]@{ Serial = $t; MachineType = '' } }
         }
+    }
+}
+
+
+function Test-LenovoMachineType {
+    <#  True when the text has the shape of a machine type or full model. #>
+    param([string] $Text)
+    return (([string]$Text).Trim().ToUpperInvariant() -match $script:MachineTypePattern)
+}
+
+
+function Get-LenovoTypeMemoryPath { return $script:TypeMemoryPath }
+
+
+function Get-LenovoTypeMemory {
+    <#
+    .SYNOPSIS
+        The machine types remembered from earlier results, as SERIAL -> type.
+    .DESCRIPTION
+        Read from a CSV (Serial, MachineType) in %LOCALAPPDATA%, or from the
+        file named by the LENOVO_WARRANTY_TYPE_MEMORY environment variable.
+        A missing or unreadable file gives an empty table.
+    #>
+    [CmdletBinding()]
+    param([string] $Path = $script:TypeMemoryPath)
+
+    $map = @{}
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $map }
+    try {
+        foreach ($r in @(Import-Csv -LiteralPath $Path)) {
+            $s = if ($r.PSObject.Properties['Serial'])      { ([string]$r.Serial).Trim().ToUpperInvariant() }      else { '' }
+            $t = if ($r.PSObject.Properties['MachineType']) { ([string]$r.MachineType).Trim().ToUpperInvariant() } else { '' }
+            if ($s -and $t) { $map[$s] = $t }
+        }
+    } catch {
+        Write-Warning "Could not read the machine type memory at ${Path}: $($_.Exception.Message)"
+    }
+    return $map
+}
+
+
+function Save-LenovoTypeMemory {
+    <#
+    .SYNOPSIS
+        Remembers the machine type of every serial Lenovo matched.
+    .DESCRIPTION
+        Takes result rows (Read-LenovoBatchResult or Get-LenovoWarranty) and
+        adds each serial's MachineType to the memory file, replacing an older
+        one. Only types Lenovo itself returned are kept, never ones that were
+        typed or filled in, so a wrong guess is never remembered. Returns how
+        many serials were added or changed.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory, Position = 0)] [AllowEmptyCollection()] [object[]] $Result,
+        [string] $Path = $script:TypeMemoryPath
+    )
+
+    $map     = Get-LenovoTypeMemory -Path $Path
+    $changed = 0
+    foreach ($r in $Result) {
+        if ($null -eq $r -or -not $r.PSObject.Properties['MachineType'] -or -not $r.MachineType) { continue }
+        $s = ([string]$r.Serial).Trim().ToUpperInvariant()
+        $t = ([string]$r.MachineType).Trim().ToUpperInvariant()
+        if (-not $s -or $t -notmatch $script:MachineTypePattern) { continue }
+        if ($map[$s] -ne $t) { $map[$s] = $t; $changed++ }
+    }
+    if ($changed -eq 0) { return 0 }
+
+    $dir = Split-Path -Parent $Path
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Path $dir) }
+
+    # Written beside the old file and swapped in, so a crash never leaves it half written.
+    $tmp = "$Path.tmp"
+    $map.GetEnumerator() | Sort-Object Name |
+        ForEach-Object { [pscustomobject]@{ Serial = $_.Name; MachineType = $_.Value } } |
+        Export-Csv -LiteralPath $tmp -NoTypeInformation -Encoding UTF8
+    Move-Item -LiteralPath $tmp -Destination $Path -Force
+    return $changed
+}
+
+
+function Complete-LenovoBatchEntry {
+    <#
+    .SYNOPSIS
+        Fills in the machine types that were not typed.
+    .DESCRIPTION
+        For each entry from ConvertTo-LenovoBatchEntry: a type typed on the
+        line wins; otherwise the remembered type for that serial; otherwise
+        DefaultType, the one type for the rest of the batch. TypeSource says
+        which (Typed, Remembered, Default, or empty when there is none). A
+        DefaultType that does not look like a machine type is ignored.
+        Filling in is safe: Lenovo checks the serial and type together, so
+        a wrong type comes back as not found rather than as someone else's
+        warranty.
+    #>
+    [CmdletBinding()]
+    param(
+        [object[]]  $Entry,
+        [string]    $DefaultType,
+        [hashtable] $Remembered
+    )
+
+    $def = ([string]$DefaultType).Trim().ToUpperInvariant()
+    if ($def -notmatch $script:MachineTypePattern) { $def = '' }
+
+    foreach ($e in $Entry) {
+        if ($null -eq $e) { continue }
+        $mt  = ([string]$e.MachineType).Trim().ToUpperInvariant()
+        $src = if ($mt) { 'Typed' } else { '' }
+        if (-not $mt -and $Remembered -and $Remembered.ContainsKey($e.Serial)) { $mt = $Remembered[$e.Serial]; $src = 'Remembered' }
+        if (-not $mt -and $def) { $mt = $def; $src = 'Default' }
+        [pscustomobject]@{ Serial = $e.Serial; MachineType = $mt; TypeSource = $src }
     }
 }
 
@@ -1935,7 +2058,8 @@ Export-ModuleMember -Function Get-LenovoWarranty, ConvertTo-SerialList,
                               Format-WarrantyDate, ConvertFrom-LenovoIbaseInfo,
                               ConvertTo-DateOrNull,
                               New-LenovoBatchFile, Read-LenovoBatchResult, Get-LenovoBatchPageUrl,
-                              ConvertTo-LenovoBatchEntry,
+                              ConvertTo-LenovoBatchEntry, Complete-LenovoBatchEntry, Test-LenovoMachineType,
+                              Get-LenovoTypeMemory, Save-LenovoTypeMemory, Get-LenovoTypeMemoryPath,
                               Get-LenovoProduct, Get-LenovoPartsList, Find-LenovoPart,
                               Get-LenovoPartCommodity, Resolve-LenovoPartCommodity, Select-LenovoPart,
                               ConvertTo-LenovoPartRows, ConvertFrom-LenovoXlsx,

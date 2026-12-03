@@ -18,14 +18,20 @@ original order, device warranty only, ready for Excel.
 
 Double-click **`Lenovo Warranty Lookup.cmd`**.
 
-1. Paste your serials into the left box, **each with its machine type** on
-   the same line. Lenovo's batch page refuses a serial without one. Any of
-   these work:
-   - two columns copied out of Excel, serial and type in either order
-     (`PF0ABCDE    20VL`)
-   - the full model instead of the type (`PF0ABCDE  20VLS1JC00`)
-   - a scanned label code, model then serial run together
-     (`20VLS1JC00PF0ABCDE`, with or without a leading `1S`)
+1. Paste your serials into the left box. Lenovo's batch page refuses a
+   serial without its machine type, so each one needs a type from somewhere:
+   - **on its line.** Two columns copied out of Excel, serial and type in
+     either order (`PF0ABCDE    20VL`), the full model instead of the type
+     (`PF0ABCDE  20VLS1JC00`), or a scanned label code, model then serial run
+     together (`20VLS1JC00PF0ABCDE`, with or without a leading `1S`).
+   - **remembered.** Every serial Lenovo has matched before is filled in
+     for you (see [Remembered machine types](#remembered-machine-types)).
+   - **TYPE FOR THE REST.** One type or model in the box under the serials
+     goes to every serial still without one. Handy for a lot of the same
+     model: paste just the serials and type `20VL` once.
+
+   The count under the box says how many serials still have **NO TYPE**, or
+   how many were **REMEMBERED**.
 2. Click **MAKE FILE** (or press `Ctrl+Enter`). The upload file is saved to
    your Downloads folder, Explorer opens on it, and Lenovo's batch page opens
    in your browser. Over 1000 serials are split into several files.
@@ -40,6 +46,24 @@ Serials with no machine type are flagged **NEEDS MACHINE TYPE** and left out
 of the upload; serials Lenovo could not match come back **NOT FOUND - CHECK
 TYPE**. Both leave a blank line in the copied dates, so the column never
 shifts.
+
+### Remembered machine types
+
+When you **LOAD RESULTS**, the tool saves each serial's machine type as
+Lenovo reported it. The next time you paste that serial, the type is filled
+in. Only types Lenovo matched are saved, never ones you typed or filled in, so
+a wrong guess is never remembered. A type on the serial's own line always
+wins over a remembered one, and a remembered one wins over TYPE FOR THE REST.
+
+A wrong type is safe either way: Lenovo checks the serial and type together,
+so it comes back **NOT FOUND - CHECK TYPE** rather than as another machine's
+warranty.
+
+The memory is a plain CSV (`Serial`, `MachineType`) at
+`%LOCALAPPDATA%\LenovoWarrantyLookup\machine-types.csv`. It stays on your PC
+and is never part of the repo (it holds real serial numbers). Delete it to
+start over. Set the `LENOVO_WARRANTY_TYPE_MEMORY` environment variable to keep
+it somewhere else.
 
 For a part number, click **PARTS** in the masthead:
 
@@ -141,11 +165,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ".\Lookup-Part.ps1" PF0ABCDE
 ```
 
 For scripted use or very large batches, the same two steps. `serials.txt`
-holds one serial per line with its machine type or model beside it:
+holds one serial per line, with its machine type or model beside it unless
+it is remembered or `-DefaultType` covers it. The CLI shares the GUI's
+remembered machine types:
 
 ```powershell
 # Step 1: write the upload file(s) for Lenovo's batch page
 .\Lookup-Warranty.ps1 -Path .\serials.txt -BatchFile "$HOME\Downloads\Lenovo batch.xlsx"
+
+# Same, for a lot of one model: 20VL for every serial with no type
+.\Lookup-Warranty.ps1 -Path .\serials.txt -DefaultType 20VL -BatchFile "$HOME\Downloads\Lenovo batch.xlsx"
 
 # Step 2, after uploading and exporting: dates only, in serials.txt order, onto the clipboard
 .\Lookup-Warranty.ps1 -Path .\serials.txt -ResultPath (Get-Item "$HOME\Downloads\Query Result -*.xlsx").FullName -DatesOnly | Set-Clipboard
@@ -178,6 +207,7 @@ The module can also be used directly:
 ```powershell
 Import-Module .\LenovoWarranty.psm1
 $e = ConvertTo-LenovoBatchEntry -Text (Get-Content -Raw .\serials.txt)
+$e = Complete-LenovoBatchEntry -Entry $e -DefaultType 20VL -Remembered (Get-LenovoTypeMemory)
 New-LenovoBatchFile -SerialNumber $e.Serial -MachineType $e.MachineType -Path "$HOME\Downloads\Lenovo batch.xlsx"
 Read-LenovoBatchResult "$HOME\Downloads\Query Result -2026-12-03-13-12-00.xlsx" -SerialNumber $e.Serial | Format-Table
 

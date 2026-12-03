@@ -27,14 +27,22 @@
     A text or CSV file with one serial per line, and its machine type or
     model on the same line (two columns pasted out of Excel work).
 
+.PARAMETER DefaultType
+    One machine type or model for every serial that has none on its line
+    and none remembered, e.g. 20VL for a same-model lot.
+
 .PARAMETER BatchFile
     Write the upload file(s) for Lenovo's batch page here instead of looking
-    anything up. More than 1000 serials are split into several files.
+    anything up. More than 1000 serials are split into several files. A
+    serial without a type on its line uses the type remembered from an
+    earlier -ResultPath run, else -DefaultType.
 
 .PARAMETER ResultPath
     Read Lenovo's Export Results file(s) instead of looking anything up. The
     results come back in the order of the serials given, or in the files' own
-    order when none are.
+    order when none are. Every machine type Lenovo matched is remembered (in
+    %LOCALAPPDATA%\LenovoWarrantyLookup\machine-types.csv), so those serials
+    need no type next time.
 
 .PARAMETER DateFormat
     Layout for the dates. Defaults to MM/dd/yyyy.
@@ -58,6 +66,9 @@
     .\Lookup-Warranty.ps1 -Path .\serials.txt -BatchFile "$HOME\Downloads\Lenovo batch.xlsx"
 
 .EXAMPLE
+    .\Lookup-Warranty.ps1 -Path .\serials.txt -DefaultType 20VL -BatchFile "$HOME\Downloads\Lenovo batch.xlsx"
+
+.EXAMPLE
     .\Lookup-Warranty.ps1 -Path .\serials.txt -ResultPath (Get-Item "$HOME\Downloads\Query Result -*.xlsx").FullName -DatesOnly | Set-Clipboard
 #>
 [CmdletBinding(DefaultParameterSetName = 'Args')]
@@ -78,6 +89,8 @@ param(
     [string] $BatchFile,
 
     [string[]] $ResultPath,
+
+    [string] $DefaultType,
 
     [ValidateRange(1, 32)]
     [int] $ThrottleLimit = 8
@@ -105,11 +118,19 @@ end {
         $raw = ($collected -join "`n")
     }
 
-    $entries = @(ConvertTo-LenovoBatchEntry -Text $raw)
+    if ($DefaultType -and -not (Test-LenovoMachineType $DefaultType)) {
+        throw "-DefaultType '$DefaultType' is not a machine type (4 characters like 20VL) or model (10 like 20VLS1JC00)."
+    }
+
+    # Types typed on the line win, then ones remembered from earlier results, then -DefaultType.
+    $entries = @(Complete-LenovoBatchEntry -Entry @(ConvertTo-LenovoBatchEntry -Text $raw) `
+                     -DefaultType $DefaultType -Remembered (Get-LenovoTypeMemory))
     $serials = @($entries | ForEach-Object { $_.Serial })
 
     if ($BatchFile) {
         if ($entries.Count -eq 0) { throw 'No serial numbers supplied.' }
+        $remembered = @($entries | Where-Object { $_.TypeSource -eq 'Remembered' }).Count
+        if ($remembered -gt 0) { Write-Host "Used the remembered machine type for $remembered serial(s)." }
         $files = @(New-LenovoBatchFile -SerialNumber $serials -MachineType @($entries | ForEach-Object { $_.MachineType }) -Path $BatchFile)
         foreach ($f in $files) { Write-Host "Wrote $($f.Rows) serial(s) to $($f.Path)" -ForegroundColor Green }
         Write-Host "Upload each file at $(Get-LenovoBatchPageUrl), click Export Results, then run again with -ResultPath."
@@ -122,6 +143,11 @@ end {
             @(Read-LenovoBatchResult -Path $files -SerialNumber $serials)
         } else {
             @(Read-LenovoBatchResult -Path $files)
+        }
+        try {
+            [void](Save-LenovoTypeMemory -Result $results)
+        } catch {
+            Write-Warning "Could not save the machine type memory: $($_.Exception.Message)"
         }
     } else {
         if ($serials.Count -eq 0) { throw 'No serial numbers supplied.' }
