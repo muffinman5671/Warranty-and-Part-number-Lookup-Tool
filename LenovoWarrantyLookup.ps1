@@ -309,7 +309,7 @@ $lblIn.AutoSize  = $true
 $lblIn.Location  = New-Object System.Drawing.Point(0, 0)
 $split.Panel1.Controls.Add($lblIn)
 
-$inBox = New-BorderBox -X 0 -Y 24 -W 244 -H 442 -Anchor 'Top,Left,Right,Bottom'
+$inBox = New-BorderBox -X 0 -Y 24 -W 244 -H 398 -Anchor 'Top,Left,Right,Bottom'
 $split.Panel1.Controls.Add($inBox)
 
 $txtIn               = New-Object System.Windows.Forms.TextBox
@@ -323,6 +323,38 @@ $txtIn.BackColor     = $paper
 $txtIn.ForeColor     = $navy
 $txtIn.Dock          = 'Fill'
 $inBox.Controls.Add($txtIn)
+
+# One machine type for every serial that has none, typed or remembered. A
+# same-model lot then needs only its serials pasted.
+$lblType           = New-Object System.Windows.Forms.Label
+$lblType.Text      = 'TYPE FOR THE REST'
+$lblType.Font      = $fontSub
+$lblType.ForeColor = $navy
+$lblType.AutoSize  = $true
+$lblType.Location  = New-Object System.Drawing.Point(0, 439)
+$lblType.Anchor    = 'Left,Bottom'
+$split.Panel1.Controls.Add($lblType)
+
+$typeBox = New-BorderBox -X 128 -Y 430 -W 116 -H 32 -Anchor 'Left,Bottom'
+$split.Panel1.Controls.Add($typeBox)
+
+$txtType                 = New-Object System.Windows.Forms.TextBox
+$txtType.BorderStyle     = 'None'
+$txtType.Font            = $fontLabel
+$txtType.BackColor       = $paper
+$txtType.ForeColor       = $navy
+$txtType.CharacterCasing = 'Upper'
+$txtType.MaxLength       = 10
+$txtType.Dock            = 'Fill'
+
+# A borderless TextBox is only as tall as its font, so it sits on a paper
+# panel that fills the rule; otherwise the navy shows through underneath.
+$typeInner           = New-Object System.Windows.Forms.Panel
+$typeInner.Dock      = 'Fill'
+$typeInner.BackColor = $paper
+$typeInner.Padding   = New-Object System.Windows.Forms.Padding(6, 5, 4, 0)
+$typeInner.Controls.Add($txtType)
+$typeBox.Controls.Add($typeInner)
 
 $lblCount           = New-Object System.Windows.Forms.Label
 $lblCount.Text      = '0 SERIALS'
@@ -615,13 +647,36 @@ $script:Results = @()
 
 function Get-CurrentFormat { return [string]$cboFmt.SelectedItem }
 
+$script:TypeMemory = Get-LenovoTypeMemory
+
+function Test-FillInType {
+    <#  The TYPE FOR THE REST box is fine when empty or shaped like a type. #>
+    $t = $txtType.Text.Trim()
+    return (-not $t -or (Test-LenovoMachineType $t))
+}
+
+function Get-Entry {
+    <#
+        The pasted serials with their machine types: typed on the line,
+        else remembered from earlier results, else the TYPE FOR THE REST.
+    #>
+    $parsed = @(ConvertTo-LenovoBatchEntry -Text $txtIn.Text)
+    return @(Complete-LenovoBatchEntry -Entry $parsed -DefaultType $txtType.Text -Remembered $script:TypeMemory)
+}
+
 function Update-InputCount {
-    $entries = @(ConvertTo-LenovoBatchEntry -Text $txtIn.Text)
-    $n       = $entries.Count
-    $noType  = @($entries | Where-Object { -not $_.MachineType }).Count
+    $entries    = @(Get-Entry)
+    $n          = $entries.Count
+    $noType     = @($entries | Where-Object { -not $_.MachineType }).Count
+    $remembered = @($entries | Where-Object { $_.TypeSource -eq 'Remembered' }).Count
+
     $lblCount.Text = if ($n -eq 1) { '1 SERIAL' } else { "$n SERIALS" }
-    if ($noType -gt 0) { $lblCount.Text += " - $noType NO TYPE" }
+    if     ($noType -gt 0)     { $lblCount.Text += " - $noType NO TYPE" }
+    elseif ($remembered -gt 0) { $lblCount.Text += " - $remembered REMEMBERED" }
     $lblCount.ForeColor = if ($noType -gt 0) { $magenta } else { $navy }
+
+    # A fill-in type that cannot be one is ignored, so say so on the box.
+    $txtType.ForeColor = if (Test-FillInType) { $navy } else { $magenta }
 }
 
 function Set-Status {
@@ -761,22 +816,32 @@ function Invoke-MakeFile {
         the folder holding the file. Lenovo needs a machine type beside
         every serial; serials without one are flagged and left out.
     #>
-    $entries = @(ConvertTo-LenovoBatchEntry -Text $txtIn.Text)
+    $entries = @(Get-Entry)
     if ($entries.Count -eq 0) {
         Set-Status 'PASTE SERIALS FIRST' $magenta
         return
     }
+    if (-not (Test-FillInType)) {
+        Set-Status 'TYPE FOR THE REST LOOKS WRONG' $magenta
+        [void]$txtType.Focus()
+        return
+    }
 
-    $script:Results = @($entries | ForEach-Object {
-        if ($_.MachineType) { New-PlaceholderRow $_.Serial 'Waiting for Lenovo results' '' }
-        else                { New-PlaceholderRow $_.Serial '' 'Needs machine type' }
+    # Inside switch, $_ is the value switched on, so the entry gets a name.
+    $script:Results = @(foreach ($e in $entries) {
+        switch ($e.TypeSource) {
+            'Typed'      { New-PlaceholderRow $e.Serial 'Waiting for Lenovo' '' }
+            'Remembered' { New-PlaceholderRow $e.Serial 'Waiting - remembered' '' }
+            'Default'    { New-PlaceholderRow $e.Serial 'Waiting - fill-in type' '' }
+            default      { New-PlaceholderRow $e.Serial '' 'Needs machine type' }
+        }
     })
     Update-Grid
     foreach ($b in @($btnCopyDates, $btnCopyTable, $btnSaveCsv)) { Set-BlockEnabled $b $false }
 
     $typed = @($entries | Where-Object { $_.MachineType })
     if ($typed.Count -eq 0) {
-        Set-Status 'ADD MACHINE TYPES FIRST' $magenta
+        Set-Status 'ADD TYPES OR A TYPE FOR THE REST' $magenta
         return
     }
 
@@ -818,7 +883,7 @@ function Invoke-LoadResults {
 function Import-ResultFile {
     param([string[]] $Path)
 
-    $entries = @(ConvertTo-LenovoBatchEntry -Text $txtIn.Text)
+    $entries = @(Get-Entry)
     $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
     try {
         if ($entries.Count -gt 0) {
@@ -836,6 +901,15 @@ function Import-ResultFile {
         }
         $script:Results = $rows
         Update-Grid
+
+        # Remember what Lenovo matched, so these serials need no type next time.
+        try {
+            [void](Save-LenovoTypeMemory -Result $rows)
+            $script:TypeMemory = Get-LenovoTypeMemory
+        } catch {
+            Write-Warning "Could not save the machine type memory: $($_.Exception.Message)"
+        }
+        Update-InputCount
 
         foreach ($b in @($btnCopyDates, $btnCopyTable, $btnSaveCsv)) { Set-BlockEnabled $b $true }
 
@@ -1096,6 +1170,7 @@ $tabWarranty.Add_Click({ Set-Mode 'Warranty' })
 $tabParts.Add_Click({ Set-Mode 'Parts' })
 
 $txtIn.Add_TextChanged({ Update-InputCount })
+$txtType.Add_TextChanged({ Update-InputCount })
 
 $btnMakeFile.Add_Click({ Invoke-MakeFile })
 $btnLoad.Add_Click({ Invoke-LoadResults })
@@ -1106,6 +1181,7 @@ $btnCopyTable.Add_Click({ Copy-ToClipboardSafe -Text (Get-TableText) -Label 'TAB
 
 $btnClear.Add_Click({
     $txtIn.Clear()
+    $txtType.Clear()
     $grid.Rows.Clear()
     $script:Results = @()
     foreach ($b in @($btnCopyDates, $btnCopyTable, $btnSaveCsv)) { Set-BlockEnabled $b $false }
