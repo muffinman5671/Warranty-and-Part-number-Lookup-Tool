@@ -27,15 +27,20 @@
     A text or CSV file with one serial per line, and its machine type or
     model on the same line (two columns pasted out of Excel work).
 
+.PARAMETER MaterialNumber
+    The lot's material number, e.g. L13-G2-16G-512-RCG. Its machine type
+    (from material-types.csv) goes to every serial that has none on its line
+    and none remembered.
+
 .PARAMETER DefaultType
-    One machine type or model for every serial that has none on its line
-    and none remembered, e.g. 20VL for a same-model lot.
+    Like -MaterialNumber, but the machine type or model itself, e.g. 20VL,
+    for a material not in material-types.csv yet.
 
 .PARAMETER BatchFile
     Write the upload file(s) for Lenovo's batch page here instead of looking
     anything up. More than 1000 serials are split into several files. A
     serial without a type on its line uses the type remembered from an
-    earlier -ResultPath run, else -DefaultType.
+    earlier -ResultPath run, else -MaterialNumber's (or -DefaultType).
 
 .PARAMETER ResultPath
     Read Lenovo's Export Results file(s) instead of looking anything up. The
@@ -66,7 +71,7 @@
     .\Lookup-Warranty.ps1 -Path .\serials.txt -BatchFile "$HOME\Downloads\Lenovo batch.xlsx"
 
 .EXAMPLE
-    .\Lookup-Warranty.ps1 -Path .\serials.txt -DefaultType 20VL -BatchFile "$HOME\Downloads\Lenovo batch.xlsx"
+    .\Lookup-Warranty.ps1 -Path .\serials.txt -MaterialNumber L13-G2-16G-512-RCG -BatchFile "$HOME\Downloads\Lenovo batch.xlsx"
 
 .EXAMPLE
     .\Lookup-Warranty.ps1 -Path .\serials.txt -ResultPath (Get-Item "$HOME\Downloads\Query Result -*.xlsx").FullName -DatesOnly | Set-Clipboard
@@ -89,6 +94,8 @@ param(
     [string] $BatchFile,
 
     [string[]] $ResultPath,
+
+    [string] $MaterialNumber,
 
     [string] $DefaultType,
 
@@ -118,11 +125,20 @@ end {
         $raw = ($collected -join "`n")
     }
 
+    if ($MaterialNumber -and $DefaultType) { throw 'Give -MaterialNumber or -DefaultType, not both.' }
+    if ($MaterialNumber) {
+        $DefaultType = Resolve-LenovoMaterialType -Material $MaterialNumber
+        if (-not $DefaultType) {
+            $known = @((Get-LenovoMaterialType).Keys) -join ', '
+            throw "Material number '$MaterialNumber' is not in material-types.csv. Known: $known"
+        }
+        Write-Host "Material $($MaterialNumber.Trim().ToUpperInvariant()) is machine type $DefaultType."
+    }
     if ($DefaultType -and -not (Test-LenovoMachineType $DefaultType)) {
         throw "-DefaultType '$DefaultType' is not a machine type (4 characters like 20VL) or model (10 like 20VLS1JC00)."
     }
 
-    # Types typed on the line win, then ones remembered from earlier results, then -DefaultType.
+    # Types typed on the line win, then ones remembered from earlier results, then the material's.
     $entries = @(Complete-LenovoBatchEntry -Entry @(ConvertTo-LenovoBatchEntry -Text $raw) `
                      -DefaultType $DefaultType -Remembered (Get-LenovoTypeMemory))
     $serials = @($entries | ForEach-Object { $_.Serial })

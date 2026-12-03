@@ -309,7 +309,7 @@ $lblIn.AutoSize  = $true
 $lblIn.Location  = New-Object System.Drawing.Point(0, 0)
 $split.Panel1.Controls.Add($lblIn)
 
-$inBox = New-BorderBox -X 0 -Y 24 -W 244 -H 398 -Anchor 'Top,Left,Right,Bottom'
+$inBox = New-BorderBox -X 0 -Y 24 -W 244 -H 376 -Anchor 'Top,Left,Right,Bottom'
 $split.Panel1.Controls.Add($inBox)
 
 $txtIn               = New-Object System.Windows.Forms.TextBox
@@ -324,37 +324,55 @@ $txtIn.ForeColor     = $navy
 $txtIn.Dock          = 'Fill'
 $inBox.Controls.Add($txtIn)
 
-# One machine type for every serial that has none, typed or remembered. A
-# same-model lot then needs only its serials pasted.
-$lblType           = New-Object System.Windows.Forms.Label
-$lblType.Text      = 'TYPE FOR THE REST'
-$lblType.Font      = $fontSub
-$lblType.ForeColor = $navy
-$lblType.AutoSize  = $true
-$lblType.Location  = New-Object System.Drawing.Point(0, 439)
-$lblType.Anchor    = 'Left,Bottom'
-$split.Panel1.Controls.Add($lblType)
+# The lot's material number sets the machine type for every serial that has
+# none on its line or remembered. Pick it from the list or type it; a bare
+# machine type or model typed here works too.
+$script:MaterialTypes = [ordered]@{}
+try { $script:MaterialTypes = Get-LenovoMaterialType } catch { }
 
-$typeBox = New-BorderBox -X 128 -Y 430 -W 116 -H 32 -Anchor 'Left,Bottom'
-$split.Panel1.Controls.Add($typeBox)
+$lblMat           = New-Object System.Windows.Forms.Label
+$lblMat.Text      = 'MATERIAL NUMBER'
+$lblMat.Font      = $fontLabel
+$lblMat.ForeColor = $navy
+$lblMat.AutoSize  = $true
+$lblMat.Location  = New-Object System.Drawing.Point(0, 410)
+$lblMat.Anchor    = 'Left,Bottom'
+$split.Panel1.Controls.Add($lblMat)
 
-$txtType                 = New-Object System.Windows.Forms.TextBox
-$txtType.BorderStyle     = 'None'
-$txtType.Font            = $fontLabel
-$txtType.BackColor       = $paper
-$txtType.ForeColor       = $navy
-$txtType.CharacterCasing = 'Upper'
-$txtType.MaxLength       = 10
-$txtType.Dock            = 'Fill'
+# The machine type the material number stands for, right-aligned on the label row.
+$lblMatType           = New-Object System.Windows.Forms.Label
+$lblMatType.Font      = $fontSub
+$lblMatType.ForeColor = $crimson
+$lblMatType.AutoSize  = $false
+$lblMatType.TextAlign = 'MiddleRight'
+$lblMatType.Location  = New-Object System.Drawing.Point(134, 408)
+$lblMatType.Size      = New-Object System.Drawing.Size(110, 20)
+$lblMatType.Anchor    = 'Right,Bottom'
+$split.Panel1.Controls.Add($lblMatType)
 
-# A borderless TextBox is only as tall as its font, so it sits on a paper
-# panel that fills the rule; otherwise the navy shows through underneath.
-$typeInner           = New-Object System.Windows.Forms.Panel
-$typeInner.Dock      = 'Fill'
-$typeInner.BackColor = $paper
-$typeInner.Padding   = New-Object System.Windows.Forms.Padding(6, 5, 4, 0)
-$typeInner.Controls.Add($txtType)
-$typeBox.Controls.Add($typeInner)
+$matBox = New-BorderBox -X 0 -Y 430 -W 244 -H 32 -Anchor 'Left,Right,Bottom'
+$split.Panel1.Controls.Add($matBox)
+
+$cboMat                    = New-Object System.Windows.Forms.ComboBox
+$cboMat.DropDownStyle      = 'DropDown'
+$cboMat.FlatStyle          = 'Flat'
+$cboMat.Font               = $fontLabel
+$cboMat.BackColor          = $paper
+$cboMat.ForeColor          = $navy
+$cboMat.Dock               = 'Fill'
+$cboMat.MaxDropDownItems   = 15
+$cboMat.AutoCompleteMode   = 'SuggestAppend'
+$cboMat.AutoCompleteSource = 'ListItems'
+[void]$cboMat.Items.AddRange(@($script:MaterialTypes.Keys | ForEach-Object { [string]$_ }))
+
+# A combo box keeps its own height, so it sits on a paper panel that fills
+# the rule; otherwise the navy shows through underneath.
+$matInner           = New-Object System.Windows.Forms.Panel
+$matInner.Dock      = 'Fill'
+$matInner.BackColor = $paper
+$matInner.Padding   = New-Object System.Windows.Forms.Padding(0, 1, 0, 0)
+$matInner.Controls.Add($cboMat)
+$matBox.Controls.Add($matInner)
 
 $lblCount           = New-Object System.Windows.Forms.Label
 $lblCount.Text      = '0 SERIALS'
@@ -649,19 +667,23 @@ function Get-CurrentFormat { return [string]$cboFmt.SelectedItem }
 
 $script:TypeMemory = Get-LenovoTypeMemory
 
-function Test-FillInType {
-    <#  The TYPE FOR THE REST box is fine when empty or shaped like a type. #>
-    $t = $txtType.Text.Trim()
-    return (-not $t -or (Test-LenovoMachineType $t))
+function Get-MaterialType {
+    <#  The machine type the MATERIAL NUMBER box stands for, or ''. #>
+    return (Resolve-LenovoMaterialType -Material $cboMat.Text -Map $script:MaterialTypes)
+}
+
+function Test-MaterialInput {
+    <#  The MATERIAL NUMBER box is fine when empty or when it gives a type. #>
+    return (-not $cboMat.Text.Trim() -or [bool](Get-MaterialType))
 }
 
 function Get-Entry {
     <#
         The pasted serials with their machine types: typed on the line,
-        else remembered from earlier results, else the TYPE FOR THE REST.
+        else remembered from earlier results, else the material number's.
     #>
     $parsed = @(ConvertTo-LenovoBatchEntry -Text $txtIn.Text)
-    return @(Complete-LenovoBatchEntry -Entry $parsed -DefaultType $txtType.Text -Remembered $script:TypeMemory)
+    return @(Complete-LenovoBatchEntry -Entry $parsed -DefaultType (Get-MaterialType) -Remembered $script:TypeMemory)
 }
 
 function Update-InputCount {
@@ -675,8 +697,20 @@ function Update-InputCount {
     elseif ($remembered -gt 0) { $lblCount.Text += " - $remembered REMEMBERED" }
     $lblCount.ForeColor = if ($noType -gt 0) { $magenta } else { $navy }
 
-    # A fill-in type that cannot be one is ignored, so say so on the box.
-    $txtType.ForeColor = if (Test-FillInType) { $navy } else { $magenta }
+    # Show the type the material number gives, or that it gives none.
+    $mt = Get-MaterialType
+    if (-not $cboMat.Text.Trim()) {
+        $lblMatType.Text = ''
+        $cboMat.ForeColor = $navy
+    } elseif ($mt) {
+        $lblMatType.Text      = "TYPE $mt"
+        $lblMatType.ForeColor = $crimson
+        $cboMat.ForeColor     = $navy
+    } else {
+        $lblMatType.Text      = 'UNKNOWN'
+        $lblMatType.ForeColor = $magenta
+        $cboMat.ForeColor     = $magenta
+    }
 }
 
 function Set-Status {
@@ -821,9 +855,9 @@ function Invoke-MakeFile {
         Set-Status 'PASTE SERIALS FIRST' $magenta
         return
     }
-    if (-not (Test-FillInType)) {
-        Set-Status 'TYPE FOR THE REST LOOKS WRONG' $magenta
-        [void]$txtType.Focus()
+    if (-not (Test-MaterialInput)) {
+        Set-Status 'UNKNOWN MATERIAL NUMBER' $magenta
+        [void]$cboMat.Focus()
         return
     }
 
@@ -832,7 +866,7 @@ function Invoke-MakeFile {
         switch ($e.TypeSource) {
             'Typed'      { New-PlaceholderRow $e.Serial 'Waiting for Lenovo' '' }
             'Remembered' { New-PlaceholderRow $e.Serial 'Waiting - remembered' '' }
-            'Default'    { New-PlaceholderRow $e.Serial 'Waiting - fill-in type' '' }
+            'Default'    { New-PlaceholderRow $e.Serial 'Waiting - material no.' '' }
             default      { New-PlaceholderRow $e.Serial '' 'Needs machine type' }
         }
     })
@@ -841,7 +875,7 @@ function Invoke-MakeFile {
 
     $typed = @($entries | Where-Object { $_.MachineType })
     if ($typed.Count -eq 0) {
-        Set-Status 'ADD TYPES OR A TYPE FOR THE REST' $magenta
+        Set-Status 'PICK A MATERIAL NUMBER FIRST' $magenta
         return
     }
 
@@ -1170,7 +1204,8 @@ $tabWarranty.Add_Click({ Set-Mode 'Warranty' })
 $tabParts.Add_Click({ Set-Mode 'Parts' })
 
 $txtIn.Add_TextChanged({ Update-InputCount })
-$txtType.Add_TextChanged({ Update-InputCount })
+$cboMat.Add_TextChanged({ Update-InputCount })
+$cboMat.Add_SelectedIndexChanged({ Update-InputCount })
 
 $btnMakeFile.Add_Click({ Invoke-MakeFile })
 $btnLoad.Add_Click({ Invoke-LoadResults })
@@ -1181,7 +1216,8 @@ $btnCopyTable.Add_Click({ Copy-ToClipboardSafe -Text (Get-TableText) -Label 'TAB
 
 $btnClear.Add_Click({
     $txtIn.Clear()
-    $txtType.Clear()
+    $cboMat.SelectedIndex = -1
+    $cboMat.Text = ''
     $grid.Rows.Clear()
     $script:Results = @()
     foreach ($b in @($btnCopyDates, $btnCopyTable, $btnSaveCsv)) { Set-BlockEnabled $b $false }
