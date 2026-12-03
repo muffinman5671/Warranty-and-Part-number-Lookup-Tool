@@ -522,6 +522,11 @@ function ConvertTo-LenovoBatchEntry {
         A type is told apart by its shape: a digit, then 3 or 9 letters
         and digits. Lines with no type and several values (PF0ABCDE,
         PF1FGHIJ) give one entry per value. Order and repeats are kept.
+
+        A value with a dash is a material number (L13-G2-16G-512-RCG):
+        serials and machine types never have one. It goes in Material for
+        every entry on that line. Line is the entry's line number, from 0,
+        blank lines included, so a second pasted column can be lined up.
     #>
     [CmdletBinding()]
     param([string] $Text)
@@ -529,29 +534,57 @@ function ConvertTo-LenovoBatchEntry {
     if ([string]::IsNullOrWhiteSpace($Text)) { return }
 
     $isType = $script:MachineTypePattern
-    foreach ($line in ($Text -split '\r?\n')) {
-        $tokens = @($line -split '[,;\t ]+' | ForEach-Object { $_.Trim().Trim('"').Trim().ToUpperInvariant() } | Where-Object { $_ })
+    $lines  = @($Text -split '\r?\n')
+    for ($n = 0; $n -lt $lines.Count; $n++) {
+        $tokens   = @($lines[$n] -split '[,;\t ]+' |
+                      ForEach-Object { $_.Trim().Trim('"').Trim().ToUpperInvariant() } |
+                      Where-Object { $_ -and $_ -notmatch '^-+$' })
+        $dashed   = @($tokens | Where-Object { $_ -match '-' })
+        $material = if ($dashed.Count -gt 0) { [string]$dashed[0] } else { '' }
+        $tokens   = @($tokens | Where-Object { $_ -notmatch '-' })
         if ($tokens.Count -eq 0) { continue }
 
+        # (serial, type) pairs for this line.
+        $pairs = @()
         if ($tokens.Count -eq 1) {
             $t = $tokens[0]
             if ($t.Length -eq 20 -and $t.StartsWith('1S')) { $t = $t.Substring(2) }
             if ($t.Length -ge 17 -and $t.Length -le 20 -and $t.Substring(0, 10) -match $isType) {
-                [pscustomobject]@{ Serial = $t.Substring(10); MachineType = $t.Substring(0, 10) }
+                $pairs += , @($t.Substring(10), $t.Substring(0, 10))
             } else {
-                [pscustomobject]@{ Serial = $t; MachineType = '' }
+                $pairs += , @($t, '')
             }
-            continue
+        } else {
+            $type   = @($tokens | Where-Object { $_ -match $isType }) | Select-Object -First 1
+            $others = @($tokens | Where-Object { $_ -notmatch $isType })
+            if ($type -and $others.Count -ge 1) {
+                $pairs += , @($others[0], $type)
+                foreach ($o in ($others | Select-Object -Skip 1)) { $pairs += , @($o, '') }
+            } else {
+                foreach ($t in $tokens) { $pairs += , @($t, '') }
+            }
         }
 
-        $type   = @($tokens | Where-Object { $_ -match $isType }) | Select-Object -First 1
-        $others = @($tokens | Where-Object { $_ -notmatch $isType })
-        if ($type -and $others.Count -ge 1) {
-            [pscustomobject]@{ Serial = $others[0]; MachineType = $type }
-            foreach ($o in ($others | Select-Object -Skip 1)) { [pscustomobject]@{ Serial = $o; MachineType = '' } }
-        } else {
-            foreach ($t in $tokens) { [pscustomobject]@{ Serial = $t; MachineType = '' } }
+        foreach ($p in $pairs) {
+            [pscustomobject]@{ Serial = $p[0]; MachineType = $p[1]; Material = $material; Line = $n }
         }
+    }
+}
+
+
+function ConvertTo-LenovoMaterialLine {
+    <#
+    .SYNOPSIS
+        One material number per line of pasted text, blanks kept, so line N
+        lines up with line N of the pasted serials.
+    #>
+    [CmdletBinding()]
+    param([string] $Text)
+
+    if ([string]::IsNullOrEmpty($Text)) { return }
+    foreach ($line in ($Text -split '\r?\n')) {
+        $vals = @($line -split '[,;\t ]+' | ForEach-Object { $_.Trim().Trim('"').Trim() } | Where-Object { $_ -and $_ -notmatch '^-+$' })
+        if ($vals.Count -gt 0) { $vals[0].ToUpperInvariant() } else { '' }
     }
 }
 
@@ -688,20 +721,25 @@ function Complete-LenovoBatchEntry {
     .SYNOPSIS
         Fills in the machine types that were not typed.
     .DESCRIPTION
-        For each entry from ConvertTo-LenovoBatchEntry: a type typed on the
-        line wins; otherwise the remembered type for that serial; otherwise
-        DefaultType, the one type for the rest of the batch. TypeSource says
-        which (Typed, Remembered, Default, or empty when there is none). A
-        DefaultType that does not look like a machine type is ignored.
-        Filling in is safe: Lenovo checks the serial and type together, so
-        a wrong type comes back as not found rather than as someone else's
-        warranty.
+        For each entry from ConvertTo-LenovoBatchEntry, the first of:
+          Typed       a type on the serial's own line
+          Material    the type of the entry's material number (MaterialMap,
+                      read from material-types.csv when not given)
+          Remembered  the type Lenovo matched for that serial before
+          Default     DefaultType, one type for the rest of the batch
+        TypeSource says which, or is empty when there is none. A material
+        number not on the list gives TypeSource UnknownMaterial and no type,
+        so it gets fixed rather than guessed around. A DefaultType that does
+        not look like a machine type is ignored. Filling in is safe: Lenovo
+        checks the serial and type together, so a wrong type comes back as
+        not found rather than as someone else's warranty.
     #>
     [CmdletBinding()]
     param(
         [object[]]  $Entry,
         [string]    $DefaultType,
-        [hashtable] $Remembered
+        [hashtable] $Remembered,
+        [System.Collections.IDictionary] $MaterialMap
     )
 
     $def = ([string]$DefaultType).Trim().ToUpperInvariant()
@@ -710,10 +748,18 @@ function Complete-LenovoBatchEntry {
     foreach ($e in $Entry) {
         if ($null -eq $e) { continue }
         $mt  = ([string]$e.MachineType).Trim().ToUpperInvariant()
+        $mat = if ($e.PSObject.Properties['Material']) { ([string]$e.Material).Trim().ToUpperInvariant() } else { '' }
         $src = if ($mt) { 'Typed' } else { '' }
-        if (-not $mt -and $Remembered -and $Remembered.ContainsKey($e.Serial)) { $mt = $Remembered[$e.Serial]; $src = 'Remembered' }
-        if (-not $mt -and $def) { $mt = $def; $src = 'Default' }
-        [pscustomobject]@{ Serial = $e.Serial; MachineType = $mt; TypeSource = $src }
+        if (-not $mt -and $mat) {
+            if ($null -eq $MaterialMap) { $MaterialMap = Get-LenovoMaterialType }
+            $mt  = Resolve-LenovoMaterialType -Material $mat -Map $MaterialMap
+            $src = if ($mt) { 'Material' } else { 'UnknownMaterial' }
+        }
+        if ($src -ne 'UnknownMaterial') {
+            if (-not $mt -and $Remembered -and $Remembered.ContainsKey($e.Serial)) { $mt = $Remembered[$e.Serial]; $src = 'Remembered' }
+            if (-not $mt -and $def) { $mt = $def; $src = 'Default' }
+        }
+        [pscustomobject]@{ Serial = $e.Serial; MachineType = $mt; TypeSource = $src; Material = $mat }
     }
 }
 
@@ -2113,7 +2159,7 @@ Export-ModuleMember -Function Get-LenovoWarranty, ConvertTo-SerialList,
                               New-LenovoBatchFile, Read-LenovoBatchResult, Get-LenovoBatchPageUrl,
                               ConvertTo-LenovoBatchEntry, Complete-LenovoBatchEntry, Test-LenovoMachineType,
                               Get-LenovoTypeMemory, Save-LenovoTypeMemory, Get-LenovoTypeMemoryPath,
-                              Get-LenovoMaterialType, Resolve-LenovoMaterialType,
+                              Get-LenovoMaterialType, Resolve-LenovoMaterialType, ConvertTo-LenovoMaterialLine,
                               Get-LenovoProduct, Get-LenovoPartsList, Find-LenovoPart,
                               Get-LenovoPartCommodity, Resolve-LenovoPartCommodity, Select-LenovoPart,
                               ConvertTo-LenovoPartRows, ConvertFrom-LenovoXlsx,

@@ -200,7 +200,7 @@ function Set-BlockEnabled {
 $form               = New-Object System.Windows.Forms.Form
 $form.Text          = 'LENOVO BATCH WARRANTY LOOKUP'
 $form.Size          = New-Object System.Drawing.Size(1120, 760)
-$form.MinimumSize   = New-Object System.Drawing.Size(980, 640)
+$form.MinimumSize   = New-Object System.Drawing.Size(1100, 640)
 $form.StartPosition = 'CenterScreen'
 $form.BackColor     = $bone
 $form.Font          = $fontMono
@@ -298,90 +298,68 @@ $split.BackColor        = $bone
 $split.Panel1.BackColor = $bone
 $split.Panel2.BackColor = $bone
 $form.Controls.Add($split)
-$split.SplitterDistance = 250
+$split.SplitterDistance = 320
 
-# ---- left ----
-$lblIn           = New-Object System.Windows.Forms.Label
-$lblIn.Text      = 'SERIAL + MACHINE TYPE'
-$lblIn.Font      = $fontLabel
-$lblIn.ForeColor = $navy
-$lblIn.AutoSize  = $true
-$lblIn.Location  = New-Object System.Drawing.Point(0, 0)
-$split.Panel1.Controls.Add($lblIn)
-
-$inBox = New-BorderBox -X 0 -Y 24 -W 244 -H 376 -Anchor 'Top,Left,Right,Bottom'
-$split.Panel1.Controls.Add($inBox)
-
-$txtIn               = New-Object System.Windows.Forms.TextBox
-$txtIn.Multiline     = $true
-$txtIn.ScrollBars    = 'Vertical'
-$txtIn.AcceptsReturn = $true
-$txtIn.WordWrap      = $false
-$txtIn.BorderStyle   = 'None'
-$txtIn.Font          = $fontMono
-$txtIn.BackColor     = $paper
-$txtIn.ForeColor     = $navy
-$txtIn.Dock          = 'Fill'
-$inBox.Controls.Add($txtIn)
-
-# The lot's material number sets the machine type for every serial that has
-# none on its line or remembered. Pick it from the list or type it; a bare
-# machine type or model typed here works too.
+# ---- left: serials and their material numbers, side by side ----
+# Two columns pasted out of Excel: line N of the material box is the
+# material number of line N of the serial box. Each material number sets
+# that serial's machine type, from material-types.csv.
 $script:MaterialTypes = [ordered]@{}
 try { $script:MaterialTypes = Get-LenovoMaterialType } catch { }
 
-$lblMat           = New-Object System.Windows.Forms.Label
-$lblMat.Text      = 'MATERIAL NUMBER'
-$lblMat.Font      = $fontLabel
-$lblMat.ForeColor = $navy
-$lblMat.AutoSize  = $true
-$lblMat.Location  = New-Object System.Drawing.Point(0, 410)
-$lblMat.Anchor    = 'Left,Bottom'
-$split.Panel1.Controls.Add($lblMat)
+function New-InputColumn {
+    <#  A label over a ruled, multi-line paste box. Returns the text box. #>
+    param([string] $Title, [int] $X, [int] $W, [string] $Anchor)
 
-# The machine type the material number stands for, right-aligned on the label row.
-$lblMatType           = New-Object System.Windows.Forms.Label
-$lblMatType.Font      = $fontSub
-$lblMatType.ForeColor = $crimson
-$lblMatType.AutoSize  = $false
-$lblMatType.TextAlign = 'MiddleRight'
-$lblMatType.Location  = New-Object System.Drawing.Point(134, 408)
-$lblMatType.Size      = New-Object System.Drawing.Size(110, 20)
-$lblMatType.Anchor    = 'Right,Bottom'
-$split.Panel1.Controls.Add($lblMatType)
+    $lbl           = New-Object System.Windows.Forms.Label
+    $lbl.Text      = $Title
+    $lbl.Font      = $fontLabel
+    $lbl.ForeColor = $navy
+    $lbl.AutoSize  = $true
+    $lbl.Location  = New-Object System.Drawing.Point($X, 0)
+    $split.Panel1.Controls.Add($lbl)
 
-$matBox = New-BorderBox -X 0 -Y 430 -W 244 -H 32 -Anchor 'Left,Right,Bottom'
-$split.Panel1.Controls.Add($matBox)
+    $box = New-BorderBox -X $X -Y 24 -W $W -H 420 -Anchor $Anchor
+    $split.Panel1.Controls.Add($box)
 
-$cboMat                    = New-Object System.Windows.Forms.ComboBox
-$cboMat.DropDownStyle      = 'DropDown'
-$cboMat.FlatStyle          = 'Flat'
-$cboMat.Font               = $fontLabel
-$cboMat.BackColor          = $paper
-$cboMat.ForeColor          = $navy
-$cboMat.Dock               = 'Fill'
-$cboMat.MaxDropDownItems   = 15
-$cboMat.AutoCompleteMode   = 'SuggestAppend'
-$cboMat.AutoCompleteSource = 'ListItems'
-[void]$cboMat.Items.AddRange(@($script:MaterialTypes.Keys | ForEach-Object { [string]$_ }))
+    $tb               = New-Object System.Windows.Forms.TextBox
+    $tb.Multiline     = $true
+    $tb.ScrollBars    = 'Vertical'
+    $tb.AcceptsReturn = $true
+    $tb.WordWrap      = $false      # one line per row, or the columns drift apart
+    $tb.BorderStyle   = 'None'
+    $tb.Font          = $fontMono
+    $tb.BackColor     = $paper
+    $tb.ForeColor     = $navy
+    $tb.Dock          = 'Fill'
+    $box.Controls.Add($tb)
+    return $tb
+}
 
-# A combo box keeps its own height, so it sits on a paper panel that fills
-# the rule; otherwise the navy shows through underneath.
-$matInner           = New-Object System.Windows.Forms.Panel
-$matInner.Dock      = 'Fill'
-$matInner.BackColor = $paper
-$matInner.Padding   = New-Object System.Windows.Forms.Padding(0, 1, 0, 0)
-$matInner.Controls.Add($cboMat)
-$matBox.Controls.Add($matInner)
+$txtIn  = New-InputColumn -Title 'SERIAL NUMBER'   -X 0   -W 150 -Anchor 'Top,Left,Bottom'
+$txtMat = New-InputColumn -Title 'MATERIAL NUMBER' -X 158 -W 156 -Anchor 'Top,Left,Right,Bottom'
+$txtMat.CharacterCasing = 'Upper'
 
 $lblCount           = New-Object System.Windows.Forms.Label
 $lblCount.Text      = '0 SERIALS'
 $lblCount.Font      = $fontSub
 $lblCount.ForeColor = $navy
 $lblCount.AutoSize  = $true
-$lblCount.Location  = New-Object System.Drawing.Point(0, 474)
+$lblCount.Location  = New-Object System.Drawing.Point(0, 452)
 $lblCount.Anchor    = 'Left,Bottom'
 $split.Panel1.Controls.Add($lblCount)
+
+# What still needs fixing before the upload: no type, unknown material
+# numbers, or columns of different lengths.
+$lblCheck           = New-Object System.Windows.Forms.Label
+$lblCheck.Text      = ''
+$lblCheck.Font      = $fontSub
+$lblCheck.ForeColor = $magenta
+$lblCheck.AutoSize  = $true
+$lblCheck.MaximumSize = New-Object System.Drawing.Size(314, 0)    # one problem per line, wrapped if long
+$lblCheck.Location  = New-Object System.Drawing.Point(0, 470)
+$lblCheck.Anchor    = 'Left,Bottom'
+$split.Panel1.Controls.Add($lblCheck)
 
 # ---- right ----
 $lblOut           = New-Object System.Windows.Forms.Label
@@ -392,7 +370,7 @@ $lblOut.AutoSize  = $true
 $lblOut.Location  = New-Object System.Drawing.Point(0, 0)
 $split.Panel2.Controls.Add($lblOut)
 
-$gridBox = New-BorderBox -X 0 -Y 24 -W 796 -H 468 -Anchor 'Top,Left,Right,Bottom'
+$gridBox = New-BorderBox -X 0 -Y 24 -W 726 -H 468 -Anchor 'Top,Left,Right,Bottom'
 $split.Panel2.Controls.Add($gridBox)
 
 $grid = New-BrutalGrid -FillColumn 'Product' -Columns @(
@@ -667,51 +645,87 @@ function Get-CurrentFormat { return [string]$cboFmt.SelectedItem }
 
 $script:TypeMemory = Get-LenovoTypeMemory
 
-function Get-MaterialType {
-    <#  The machine type the MATERIAL NUMBER box stands for, or ''. #>
-    return (Resolve-LenovoMaterialType -Material $cboMat.Text -Map $script:MaterialTypes)
-}
-
-function Test-MaterialInput {
-    <#  The MATERIAL NUMBER box is fine when empty or when it gives a type. #>
-    return (-not $cboMat.Text.Trim() -or [bool](Get-MaterialType))
-}
-
 function Get-Entry {
     <#
-        The pasted serials with their machine types: typed on the line,
-        else remembered from earlier results, else the material number's.
+        The pasted serials with their machine types: typed on the line, else
+        from the material number on the same line of the material box, else
+        remembered from earlier results.
     #>
     $parsed = @(ConvertTo-LenovoBatchEntry -Text $txtIn.Text)
-    return @(Complete-LenovoBatchEntry -Entry $parsed -DefaultType (Get-MaterialType) -Remembered $script:TypeMemory)
+    $mats   = @(ConvertTo-LenovoMaterialLine -Text $txtMat.Text)
+    foreach ($e in $parsed) {
+        if ($e.Line -lt $mats.Count -and $mats[$e.Line]) { $e.Material = $mats[$e.Line] }
+    }
+    return @(Complete-LenovoBatchEntry -Entry $parsed -MaterialMap $script:MaterialTypes -Remembered $script:TypeMemory)
+}
+
+function Get-FilledLineCount {
+    <#  Lines up to the last one with anything on it. #>
+    param([string] $Text)
+    $lines = @($Text -split '\r?\n')
+    $i = $lines.Count
+    while ($i -gt 0 -and -not $lines[$i - 1].Trim()) { $i-- }
+    return $i
 }
 
 function Update-InputCount {
     $entries    = @(Get-Entry)
     $n          = $entries.Count
-    $noType     = @($entries | Where-Object { -not $_.MachineType }).Count
+    $noType     = @($entries | Where-Object { $_.TypeSource -eq '' }).Count
+    $unknown    = @($entries | Where-Object { $_.TypeSource -eq 'UnknownMaterial' } | ForEach-Object { $_.Material } | Select-Object -Unique)
     $remembered = @($entries | Where-Object { $_.TypeSource -eq 'Remembered' }).Count
 
     $lblCount.Text = if ($n -eq 1) { '1 SERIAL' } else { "$n SERIALS" }
-    if     ($noType -gt 0)     { $lblCount.Text += " - $noType NO TYPE" }
-    elseif ($remembered -gt 0) { $lblCount.Text += " - $remembered REMEMBERED" }
-    $lblCount.ForeColor = if ($noType -gt 0) { $magenta } else { $navy }
+    if ($remembered -gt 0) { $lblCount.Text += " - $remembered REMEMBERED" }
 
-    # Show the type the material number gives, or that it gives none.
-    $mt = Get-MaterialType
-    if (-not $cboMat.Text.Trim()) {
-        $lblMatType.Text = ''
-        $cboMat.ForeColor = $navy
-    } elseif ($mt) {
-        $lblMatType.Text      = "TYPE $mt"
-        $lblMatType.ForeColor = $crimson
-        $cboMat.ForeColor     = $navy
-    } else {
-        $lblMatType.Text      = 'UNKNOWN'
-        $lblMatType.ForeColor = $magenta
-        $cboMat.ForeColor     = $magenta
-    }
+    $problems = @()
+    if ($noType -gt 0) { $problems += "$noType NO MATERIAL" }
+    if ($unknown.Count -eq 1) { $problems += "UNKNOWN $($unknown[0])" }
+    elseif ($unknown.Count -gt 1) { $problems += "$($unknown.Count) UNKNOWN MATERIALS" }
+    $sLines = Get-FilledLineCount $txtIn.Text
+    $mLines = Get-FilledLineCount $txtMat.Text
+    if ($mLines -gt 0 -and $sLines -ne $mLines) { $problems += "LINES DON'T MATCH ($sLines / $mLines)" }
+    $lblCheck.Text = $problems -join "`n"
 }
+
+# Keep the two boxes scrolled to the same line, so each serial stays
+# beside its material number however long the lists are.
+if (-not ('LenovoLookup.Native' -as [type])) {
+    Add-Type -Namespace LenovoLookup -Name Native -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern System.IntPtr SendMessage(System.IntPtr hWnd, int msg, System.IntPtr wParam, System.IntPtr lParam);
+'@
+}
+$script:TopLine = @{ In = 0; Mat = 0 }
+
+function Get-TopLine {
+    param($Box)
+    return [LenovoLookup.Native]::SendMessage($Box.Handle, 0x00CE, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()   # EM_GETFIRSTVISIBLELINE
+}
+
+function Move-TopLine {
+    param($Box, [int] $By)
+    [void][LenovoLookup.Native]::SendMessage($Box.Handle, 0x00B6, [IntPtr]::Zero, [IntPtr]$By)                 # EM_LINESCROLL
+}
+
+function Sync-InputScroll {
+    <#  Whichever box moved since last time leads; the other follows. #>
+    if (-not $txtIn.IsHandleCreated -or -not $txtMat.IsHandleCreated) { return }
+    $a = Get-TopLine $txtIn
+    $b = Get-TopLine $txtMat
+    if ($a -ne $b) {
+        if     ($a -ne $script:TopLine.In)  { Move-TopLine $txtMat ($a - $b) }
+        elseif ($b -ne $script:TopLine.Mat) { Move-TopLine $txtIn  ($b - $a) }
+    }
+    # A shorter box cannot follow all the way; remembering where both ended
+    # up stops it dragging the longer one back.
+    $script:TopLine.In  = Get-TopLine $txtIn
+    $script:TopLine.Mat = Get-TopLine $txtMat
+}
+
+$scrollTimer          = New-Object System.Windows.Forms.Timer
+$scrollTimer.Interval = 60
+$scrollTimer.Add_Tick({ try { Sync-InputScroll } catch { } })
 
 function Set-Status {
     <#
@@ -843,39 +857,40 @@ function New-PlaceholderRow {
     }
 }
 
+function New-WaitingRow {
+    <#  The grid row for a serial before Lenovo answers: where its type came from, or what it lacks. #>
+    param($Entry)
+    # Inside switch, $_ is the value switched on, so the entry gets a name.
+    switch ($Entry.TypeSource) {
+        'Material'        { New-PlaceholderRow $Entry.Serial 'Waiting - material no.' '' }
+        'Remembered'      { New-PlaceholderRow $Entry.Serial 'Waiting - remembered' '' }
+        'UnknownMaterial' { New-PlaceholderRow $Entry.Serial '' 'Unknown material no.' }
+        ''                { New-PlaceholderRow $Entry.Serial '' 'Needs material no.' }
+        default           { New-PlaceholderRow $Entry.Serial 'Waiting for Lenovo' '' }
+    }
+}
+
 function Invoke-MakeFile {
     <#
         Step 1. Lenovo's own lookup refuses anything but a real browser, so
         write the upload file for its batch page, then open that page and
         the folder holding the file. Lenovo needs a machine type beside
-        every serial; serials without one are flagged and left out.
+        every serial; serials without one (no material number, or one not
+        in material-types.csv) are flagged and left out.
     #>
     $entries = @(Get-Entry)
     if ($entries.Count -eq 0) {
         Set-Status 'PASTE SERIALS FIRST' $magenta
         return
     }
-    if (-not (Test-MaterialInput)) {
-        Set-Status 'UNKNOWN MATERIAL NUMBER' $magenta
-        [void]$cboMat.Focus()
-        return
-    }
 
-    # Inside switch, $_ is the value switched on, so the entry gets a name.
-    $script:Results = @(foreach ($e in $entries) {
-        switch ($e.TypeSource) {
-            'Typed'      { New-PlaceholderRow $e.Serial 'Waiting for Lenovo' '' }
-            'Remembered' { New-PlaceholderRow $e.Serial 'Waiting - remembered' '' }
-            'Default'    { New-PlaceholderRow $e.Serial 'Waiting - material no.' '' }
-            default      { New-PlaceholderRow $e.Serial '' 'Needs machine type' }
-        }
-    })
+    $script:Results = @(foreach ($e in $entries) { New-WaitingRow $e })
     Update-Grid
     foreach ($b in @($btnCopyDates, $btnCopyTable, $btnSaveCsv)) { Set-BlockEnabled $b $false }
 
     $typed = @($entries | Where-Object { $_.MachineType })
     if ($typed.Count -eq 0) {
-        Set-Status 'PICK A MATERIAL NUMBER FIRST' $magenta
+        Set-Status 'ADD MATERIAL NUMBERS FIRST' $magenta
         return
     }
 
@@ -894,7 +909,7 @@ function Invoke-MakeFile {
 
     $missing = $entries.Count - $typed.Count
     $what    = if ($files.Count -eq 1) { 'FILE SAVED' } else { "$($files.Count) FILES SAVED" }
-    if ($missing -gt 0) { Set-Status "$what - $missing NO TYPE" $magenta }
+    if ($missing -gt 0) { Set-Status "$what - $missing LEFT OUT" $magenta }
     else                { Set-Status "$what - UPLOAD IT" $crimson }
 }
 
@@ -925,12 +940,13 @@ function Import-ResultFile {
             # A serial that went in without a type was never sent to Lenovo.
             for ($i = 0; $i -lt $rows.Count; $i++) {
                 if (-not $entries[$i].MachineType -and -not $rows[$i].WarrantyEnd) {
-                    $rows[$i] = New-PlaceholderRow $entries[$i].Serial '' 'Needs machine type'
+                    $rows[$i] = New-WaitingRow $entries[$i]
                 }
             }
         } else {
-            # Nothing pasted: show the files' own order.
+            # Nothing pasted: show the files' own order, types beside the serials.
             $rows = @(Read-LenovoBatchResult -Path $Path)
+            $txtMat.Clear()
             $txtIn.Text = ($rows | ForEach-Object { "$($_.Serial)`t$($_.MachineType)".TrimEnd() }) -join "`r`n"
         }
         $script:Results = $rows
@@ -1204,8 +1220,7 @@ $tabWarranty.Add_Click({ Set-Mode 'Warranty' })
 $tabParts.Add_Click({ Set-Mode 'Parts' })
 
 $txtIn.Add_TextChanged({ Update-InputCount })
-$cboMat.Add_TextChanged({ Update-InputCount })
-$cboMat.Add_SelectedIndexChanged({ Update-InputCount })
+$txtMat.Add_TextChanged({ Update-InputCount })
 
 $btnMakeFile.Add_Click({ Invoke-MakeFile })
 $btnLoad.Add_Click({ Invoke-LoadResults })
@@ -1216,8 +1231,7 @@ $btnCopyTable.Add_Click({ Copy-ToClipboardSafe -Text (Get-TableText) -Label 'TAB
 
 $btnClear.Add_Click({
     $txtIn.Clear()
-    $cboMat.SelectedIndex = -1
-    $cboMat.Text = ''
+    $txtMat.Clear()
     $grid.Rows.Clear()
     $script:Results = @()
     foreach ($b in @($btnCopyDates, $btnCopyTable, $btnSaveCsv)) { Set-BlockEnabled $b $false }
@@ -1257,13 +1271,15 @@ $btnSaveCsv.Add_Click({
     }
 })
 
-# Ctrl+Enter makes the upload file from the serial box.
-$txtIn.Add_KeyDown({
-    if ($_.Control -and $_.KeyCode -eq [System.Windows.Forms.Keys]::Enter) {
-        $_.SuppressKeyPress = $true
-        Invoke-MakeFile
-    }
-})
+# Ctrl+Enter in either box makes the upload file.
+foreach ($tb in @($txtIn, $txtMat)) {
+    $tb.Add_KeyDown({
+        if ($_.Control -and $_.KeyCode -eq [System.Windows.Forms.Keys]::Enter) {
+            $_.SuppressKeyPress = $true
+            Invoke-MakeFile
+        }
+    })
+}
 
 # ---- parts section ----
 $btnFind.Add_Click({ Invoke-PartLookup })
@@ -1307,7 +1323,9 @@ $txtPSerial.Add_KeyDown({
 $form.Add_Shown({
     foreach ($b in @($btnCopyDates, $btnCopyTable, $btnSaveCsv, $btnCopyPart, $btnCopyPTable)) { Set-BlockEnabled $b $false }
     Set-Mode 'Warranty'
+    $scrollTimer.Start()
 })
+$form.Add_FormClosing({ $scrollTimer.Stop() })
 
 # Widened after everything is laid out, so the anchored controls stretch
 # with it and the status line has room beside the six warranty buttons.
