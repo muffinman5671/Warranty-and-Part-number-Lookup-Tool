@@ -24,13 +24,14 @@
     Serial numbers to look up, each optionally followed by its machine type.
 
 .PARAMETER Path
-    A text or CSV file with one serial per line, and its machine type or
-    model on the same line (two columns pasted out of Excel work).
+    A text or CSV file with one serial per line, and its material number
+    (L13-G2-16G-512-RCG), machine type or model on the same line. Two
+    columns pasted out of Excel work.
 
 .PARAMETER MaterialNumber
-    The lot's material number, e.g. L13-G2-16G-512-RCG. Its machine type
-    (from material-types.csv) goes to every serial that has none on its line
-    and none remembered.
+    One material number for the whole lot, e.g. L13-G2-16G-512-RCG. Its
+    machine type (from material-types.csv) goes to every serial with no
+    material number or type on its line and none remembered.
 
 .PARAMETER DefaultType
     Like -MaterialNumber, but the machine type or model itself, e.g. 20VL,
@@ -69,6 +70,9 @@
 
 .EXAMPLE
     .\Lookup-Warranty.ps1 -Path .\serials.txt -BatchFile "$HOME\Downloads\Lenovo batch.xlsx"
+
+.EXAMPLE
+    .\Lookup-Warranty.ps1 -Path .\serials-and-materials.txt -BatchFile "$HOME\Downloads\Lenovo batch.xlsx"
 
 .EXAMPLE
     .\Lookup-Warranty.ps1 -Path .\serials.txt -MaterialNumber L13-G2-16G-512-RCG -BatchFile "$HOME\Downloads\Lenovo batch.xlsx"
@@ -138,13 +142,18 @@ end {
         throw "-DefaultType '$DefaultType' is not a machine type (4 characters like 20VL) or model (10 like 20VLS1JC00)."
     }
 
-    # Types typed on the line win, then ones remembered from earlier results, then the material's.
+    # A type on the line wins, then the material number on the line, then one
+    # remembered from earlier results, then -MaterialNumber / -DefaultType.
     $entries = @(Complete-LenovoBatchEntry -Entry @(ConvertTo-LenovoBatchEntry -Text $raw) `
                      -DefaultType $DefaultType -Remembered (Get-LenovoTypeMemory))
     $serials = @($entries | ForEach-Object { $_.Serial })
 
     if ($BatchFile) {
         if ($entries.Count -eq 0) { throw 'No serial numbers supplied.' }
+        $unknown = @($entries | Where-Object { $_.TypeSource -eq 'UnknownMaterial' } | ForEach-Object { $_.Material } | Select-Object -Unique)
+        if ($unknown.Count -gt 0) {
+            Write-Warning "Not in material-types.csv, so those serials are left out: $($unknown -join ', ')"
+        }
         $remembered = @($entries | Where-Object { $_.TypeSource -eq 'Remembered' }).Count
         if ($remembered -gt 0) { Write-Host "Used the remembered machine type for $remembered serial(s)." }
         $files = @(New-LenovoBatchFile -SerialNumber $serials -MachineType @($entries | ForEach-Object { $_.MachineType }) -Path $BatchFile)

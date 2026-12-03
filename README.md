@@ -18,22 +18,27 @@ original order, device warranty only, ready for Excel.
 
 Double-click **`Lenovo Warranty Lookup.cmd`**.
 
-1. Paste your serials into the left box, and pick the lot's **MATERIAL
-   NUMBER** under it (from the list, or type it). The material number sets
-   the machine type, shown beside the label (`TYPE 20VL`). Lenovo's batch page
-   refuses a serial without its machine type, so each one gets a type from,
-   in this order:
-   - **its own line.** Two columns copied out of Excel, serial and type in
-     either order (`PF0ABCDE    20VL`), the full model instead of the type
-     (`PF0ABCDE  20VLS1JC00`), or a scanned label code, model then serial run
-     together (`20VLS1JC00PF0ABCDE`, with or without a leading `1S`).
-   - **remembered.** Every serial Lenovo has matched before is filled in
-     for you (see [Remembered machine types](#remembered-machine-types)).
-   - **the material number.** Its type goes to every serial still without
-     one. See [Material numbers](#material-numbers).
+1. Paste the serial column from Excel into **SERIAL NUMBER**, and the
+   material number column into **MATERIAL NUMBER** beside it. Line 1 of one
+   goes with line 1 of the other, so one batch can mix any number of
+   materials. The two boxes scroll together, so each serial stays beside its
+   material number.
 
-   The count under the box says how many serials still have **NO TYPE**, or
-   how many were **REMEMBERED**.
+   Lenovo's batch page refuses a serial without its machine type, so each
+   serial gets one from, in this order:
+   - **a type on its own line** in the serial box: `PF0ABCDE  20VL`, the full
+     model (`PF0ABCDE  20VLS1JC00`), or a scanned label code, model then
+     serial run together (`20VLS1JC00PF0ABCDE`, with or without a leading
+     `1S`).
+   - **its material number**, looked up in
+     [the material list](#material-numbers).
+   - **remembered**: every serial Lenovo has matched before is filled in
+     for you (see [Remembered machine types](#remembered-machine-types)).
+
+   Under the boxes, the tool counts the serials and how many were
+   **REMEMBERED**, and lists what needs fixing: serials with **NO MATERIAL**,
+   material numbers it doesn't know (**UNKNOWN ...**), and **LINES DON'T
+   MATCH** when the two columns are different lengths.
 2. Click **MAKE FILE** (or press `Ctrl+Enter`). The upload file is saved to
    your Downloads folder, Explorer opens on it, and Lenovo's batch page opens
    in your browser. Over 1000 serials are split into several files.
@@ -44,15 +49,15 @@ Double-click **`Lenovo Warranty Lookup.cmd`**.
    Lenovo's reason on each miss.
 5. Click **COPY DATES** and paste into your spreadsheet.
 
-Serials with no machine type are flagged **NEEDS MACHINE TYPE** and left out
-of the upload; serials Lenovo could not match come back **NOT FOUND - CHECK
-TYPE**. Both leave a blank line in the copied dates, so the column never
+Serials with no material number are flagged **NEEDS MATERIAL NO.**, and ones
+whose material number isn't in the list **UNKNOWN MATERIAL NO.**. Both are left
+out of the upload. Serials Lenovo could not match come back **NOT FOUND - CHECK
+TYPE**. All of them leave a blank line in the copied dates, so the column never
 shifts.
 
 ### Material numbers
 
-The **MATERIAL NUMBER** list comes from `material-types.csv` beside the
-scripts:
+Material numbers are looked up in `material-types.csv` beside the scripts:
 
 | Material number | Machine type |
 |---|---|
@@ -70,18 +75,18 @@ scripts:
 
 - **To add one**, add a line `MATERIAL,TYPE` to `material-types.csv` and
   reopen the tool.
-- A material number not in the list shows **UNKNOWN** and MAKE FILE refuses
-  it. Typing a machine type or model in the box instead (`20VL`) works too,
-  for a material not listed yet.
+- A material number not in the list is flagged and its serials are left out
+  until it's added. For a material not listed yet, a machine type or model
+  (`20VL`) on that line of the MATERIAL NUMBER box works too.
+- Capitals and stray spaces don't matter.
 
 ### Remembered machine types
 
 When you **LOAD RESULTS**, the tool saves each serial's machine type as
 Lenovo reported it. The next time you paste that serial, the type is filled
 in. Only types Lenovo matched are saved, never ones you typed or filled in, so
-a wrong guess is never remembered. A type on the serial's own line always
-wins over a remembered one, and a remembered one wins over the material
-number.
+a wrong guess is never remembered. A remembered type is used only for a serial
+with no type on its line and no material number.
 
 A wrong type is safe either way: Lenovo checks the serial and type together,
 so it comes back **NOT FOUND - CHECK TYPE** rather than as another machine's
@@ -193,15 +198,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ".\Lookup-Part.ps1" PF0ABCDE
 ```
 
 For scripted use or very large batches, the same two steps. `serials.txt`
-holds one serial per line, with its machine type or model beside it unless
-it is remembered or `-MaterialNumber` covers it. The CLI shares the GUI's
+holds one serial per line with its material number beside it (two columns
+pasted out of Excel), or its machine type or model. A value with a dash is
+read as the material number. The CLI shares the GUI's material list and
 remembered machine types:
 
 ```powershell
 # Step 1: write the upload file(s) for Lenovo's batch page
 .\Lookup-Warranty.ps1 -Path .\serials.txt -BatchFile "$HOME\Downloads\Lenovo batch.xlsx"
 
-# Same, for a lot of one material: its type (20VL) for every serial with no type
+# A list of serials only, all one material: its type (20VL) for every serial with none
 .\Lookup-Warranty.ps1 -Path .\serials.txt -MaterialNumber L13-G2-16G-512-RCG -BatchFile "$HOME\Downloads\Lenovo batch.xlsx"
 
 # A material not in material-types.csv yet: give the type itself
@@ -238,8 +244,8 @@ The module can also be used directly:
 ```powershell
 Import-Module .\LenovoWarranty.psm1
 $e = ConvertTo-LenovoBatchEntry -Text (Get-Content -Raw .\serials.txt)
-$type = Resolve-LenovoMaterialType -Material L13-G2-16G-512-RCG    # 20VL
-$e = Complete-LenovoBatchEntry -Entry $e -DefaultType $type -Remembered (Get-LenovoTypeMemory)
+$e = Complete-LenovoBatchEntry -Entry $e -Remembered (Get-LenovoTypeMemory)   # material numbers on the lines resolve here
+Resolve-LenovoMaterialType -Material L13-G2-16G-512-RCG                     # 20VL
 New-LenovoBatchFile -SerialNumber $e.Serial -MachineType $e.MachineType -Path "$HOME\Downloads\Lenovo batch.xlsx"
 Read-LenovoBatchResult "$HOME\Downloads\Query Result -2026-12-03-13-12-00.xlsx" -SerialNumber $e.Serial | Format-Table
 
